@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f6fa">
+    <title>TaskFlow — make room for what matters</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="TaskFlow home">
+          <span class="brand-mark" aria-hidden="true">T</span>
+          <span>TaskFlow</span>
+        </a>
+        <div class="topbar-actions">
+          <span class="today-label" id="today-label"></span>
+          <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+            <span aria-hidden="true" id="theme-icon">☾</span>
+            <span id="theme-label">Dark mode</span>
+          </button>
+        </div>
+      </header>
+
+      <main>
+        <section class="welcome">
+          <div>
+            <p class="eyebrow">YOUR SPACE TO FOCUS</p>
+            <h1>Make room for<br><span>what matters.</span></h1>
+            <p class="welcome-copy">Small steps add up. Keep your next one in view.</p>
+          </div>
+          <div class="welcome-art" aria-hidden="true">
+            <span class="art-orbit orbit-one"></span>
+            <span class="art-orbit orbit-two"></span>
+            <span class="art-spark">✳</span>
+            <span class="art-dot"></span>
+          </div>
+        </section>
+
+        <section class="stats-grid" aria-label="Task statistics">
+          <article class="stat-card">
+            <span class="stat-icon stat-icon-total" aria-hidden="true">◷</span>
+            <div><p class="stat-label">All tasks</p><p class="stat-value" id="stat-total">0</p></div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-icon stat-icon-active" aria-hidden="true">◌</span>
+            <div><p class="stat-label">In progress</p><p class="stat-value" id="stat-active">0</p></div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-icon stat-icon-done" aria-hidden="true">✓</span>
+            <div><p class="stat-label">Completed</p><p class="stat-value" id="stat-completed">0</p></div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-icon stat-icon-overdue" aria-hidden="true">!</span>
+            <div><p class="stat-label">Overdue</p><p class="stat-value" id="stat-overdue">0</p></div>
+          </article>
+        </section>
+
+        <div class="workspace">
+          <section class="task-panel" aria-labelledby="tasks-heading">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">STAY ON TRACK</p>
+                <h2 id="tasks-heading">Your tasks</h2>
+              </div>
+              <span class="task-count" id="visible-count" aria-live="polite">0 tasks</span>
+            </div>
+
+            <div class="filters" aria-label="Filter tasks">
+              <label class="search-box">
+                <span class="visually-hidden">Search tasks</span>
+                <span class="search-icon" aria-hidden="true">⌕</span>
+                <input id="search-input" type="search" placeholder="Search your tasks…" maxlength="200">
+              </label>
+              <label>
+                <span class="visually-hidden">Filter by status</span>
+                <select id="status-filter">
+                  <option value="all">All statuses</option>
+                  <option value="active">In progress</option>
+                  <option value="completed">Completed</option>
+                </select>
+              </label>
+              <label>
+                <span class="visually-hidden">Filter by category</span>
+                <select id="category-filter">
+                  <option value="">All categories</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="error-message" id="error-message" role="alert" hidden></div>
+            <div class="task-list" id="task-list" aria-live="polite"></div>
+          </section>
+
+          <aside class="form-panel" aria-labelledby="form-heading">
+            <div class="form-heading">
+              <p class="eyebrow" id="form-eyebrow">ONE STEP AT A TIME</p>
+              <h2 id="form-heading">Add a task</h2>
+              <p>Give your next step a name. You can fill in the rest later.</p>
+            </div>
+            <form id="task-form">
+              <label for="task-title">Task name <span class="required-mark">*</span></label>
+              <input id="task-title" name="title" type="text" maxlength="200" required placeholder="e.g. Sketch project outline">
+
+              <label for="task-description">Description</label>
+              <textarea id="task-description" name="description" rows="3" maxlength="5000" placeholder="Add a few helpful details…"></textarea>
+
+              <div class="form-row">
+                <div>
+                  <label for="task-priority">Priority</label>
+                  <select id="task-priority" name="priority">
+                    <option value="low">Low</option>
+                    <option value="medium" selected>Medium</option>
+                    <option value="high">High</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="task-due-date">Due date</label>
+                  <input id="task-due-date" name="due_date" type="date">
+                </div>
+              </div>
+
+              <label for="task-category">Category</label>
+              <input id="task-category" name="category" type="text" maxlength="80" placeholder="e.g. Work, Personal">
+
+              <div class="form-actions">
+                <button class="primary-button" id="save-task" type="submit">Add task <span aria-hidden="true">↗</span></button>
+                <button class="text-button" id="cancel-edit" type="button" hidden>Cancel</button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <span>One thing at a time.</span>
+        <span>TaskFlow</span>
+      </footer>
+    </div>
+  </body>
+</html>
