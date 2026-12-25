@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f6fa">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>TaskFlow — make room for what matters</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
@@ -17,123 +18,221 @@
         </a>
         <div class="topbar-actions">
           <span class="today-label" id="today-label"></span>
-          <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
-            <span aria-hidden="true" id="theme-icon">☾</span>
-            <span id="theme-label">Dark mode</span>
-          </button>
+          <div class="account-actions" id="account-actions" hidden>
+            <button class="theme-toggle" id="notifications-toggle" type="button" aria-expanded="false">
+              Notifications <span class="notification-count" id="notification-count">0</span>
+            </button>
+            <span class="account-name" id="account-name"></span>
+            <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+              <span aria-hidden="true" id="theme-icon">☾</span>
+              <span id="theme-label">Dark mode</span>
+            </button>
+            <button class="text-button" id="logout-button" type="button">Sign out</button>
+          </div>
         </div>
       </header>
 
       <main>
-        <section class="welcome">
-          <div>
+        <section class="auth-layout" id="auth-screen" aria-labelledby="auth-heading" hidden>
+          <div class="auth-intro">
             <p class="eyebrow">YOUR SPACE TO FOCUS</p>
-            <h1>Make room for<br><span>what matters.</span></h1>
-            <p class="welcome-copy">Small steps add up. Keep your next one in view.</p>
+            <h1 id="auth-heading">Make room for<br><span>what matters.</span></h1>
+            <p>Sign in to keep your tasks private, share work with your team, and stay on top of what’s next.</p>
           </div>
-          <div class="welcome-art" aria-hidden="true">
-            <span class="art-orbit orbit-one"></span>
-            <span class="art-orbit orbit-two"></span>
-            <span class="art-spark">✳</span>
-            <span class="art-dot"></span>
+          <div class="auth-card">
+            <div class="auth-tabs" role="tablist" aria-label="Account access">
+              <button class="auth-tab is-active" id="login-tab" type="button" role="tab" aria-selected="true">Sign in</button>
+              <button class="auth-tab" id="register-tab" type="button" role="tab" aria-selected="false">Create account</button>
+            </div>
+            <form id="login-form" class="auth-form">
+              <label for="login-identity">Username or email</label>
+              <input id="login-identity" name="identity" autocomplete="username" required>
+              <label for="login-password">Password</label>
+              <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+              <button class="primary-button" type="submit">Sign in <span aria-hidden="true">↗</span></button>
+            </form>
+            <form id="register-form" class="auth-form" hidden>
+              <label for="register-username">Username</label>
+              <input id="register-username" name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]+" autocomplete="username" required>
+              <label for="register-email">Email</label>
+              <input id="register-email" name="email" type="email" maxlength="254" autocomplete="email" required>
+              <label for="register-password">Password <span class="field-hint">(12 characters minimum)</span></label>
+              <input id="register-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+              <button class="primary-button" type="submit">Create account <span aria-hidden="true">↗</span></button>
+            </form>
+            <div class="error-message" id="auth-error" role="alert" hidden></div>
           </div>
         </section>
 
-        <section class="stats-grid" aria-label="Task statistics">
-          <article class="stat-card">
-            <span class="stat-icon stat-icon-total" aria-hidden="true">◷</span>
-            <div><p class="stat-label">All tasks</p><p class="stat-value" id="stat-total">0</p></div>
-          </article>
-          <article class="stat-card">
-            <span class="stat-icon stat-icon-active" aria-hidden="true">◌</span>
-            <div><p class="stat-label">In progress</p><p class="stat-value" id="stat-active">0</p></div>
-          </article>
-          <article class="stat-card">
-            <span class="stat-icon stat-icon-done" aria-hidden="true">✓</span>
-            <div><p class="stat-label">Completed</p><p class="stat-value" id="stat-completed">0</p></div>
-          </article>
-          <article class="stat-card">
-            <span class="stat-icon stat-icon-overdue" aria-hidden="true">!</span>
-            <div><p class="stat-label">Overdue</p><p class="stat-value" id="stat-overdue">0</p></div>
-          </article>
-        </section>
-
-        <div class="workspace">
-          <section class="task-panel" aria-labelledby="tasks-heading">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">STAY ON TRACK</p>
-                <h2 id="tasks-heading">Your tasks</h2>
-              </div>
-              <span class="task-count" id="visible-count" aria-live="polite">0 tasks</span>
+        <section class="dashboard" id="dashboard" hidden>
+          <section class="welcome">
+            <div>
+              <p class="eyebrow">YOUR SPACE TO FOCUS</p>
+              <h1>Make room for<br><span>what matters.</span></h1>
+              <p class="welcome-copy">Small steps add up. Keep your next one in view.</p>
             </div>
-
-            <div class="filters" aria-label="Filter tasks">
-              <label class="search-box">
-                <span class="visually-hidden">Search tasks</span>
-                <span class="search-icon" aria-hidden="true">⌕</span>
-                <input id="search-input" type="search" placeholder="Search your tasks…" maxlength="200">
-              </label>
-              <label>
-                <span class="visually-hidden">Filter by status</span>
-                <select id="status-filter">
-                  <option value="all">All statuses</option>
-                  <option value="active">In progress</option>
-                  <option value="completed">Completed</option>
-                </select>
-              </label>
-              <label>
-                <span class="visually-hidden">Filter by category</span>
-                <select id="category-filter">
-                  <option value="">All categories</option>
-                </select>
-              </label>
+            <div class="welcome-art" aria-hidden="true">
+              <span class="art-orbit orbit-one"></span>
+              <span class="art-orbit orbit-two"></span>
+              <span class="art-spark">✳</span>
+              <span class="art-dot"></span>
             </div>
-
-            <div class="error-message" id="error-message" role="alert" hidden></div>
-            <div class="task-list" id="task-list" aria-live="polite"></div>
           </section>
 
-          <aside class="form-panel" aria-labelledby="form-heading">
-            <div class="form-heading">
-              <p class="eyebrow" id="form-eyebrow">ONE STEP AT A TIME</p>
-              <h2 id="form-heading">Add a task</h2>
-              <p>Give your next step a name. You can fill in the rest later.</p>
+          <section class="stats-grid" aria-label="Task statistics">
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-total" aria-hidden="true">◷</span>
+              <div><p class="stat-label">All tasks</p><p class="stat-value" id="stat-total">0</p></div>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-active" aria-hidden="true">◌</span>
+              <div><p class="stat-label">In progress</p><p class="stat-value" id="stat-active">0</p></div>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-done" aria-hidden="true">✓</span>
+              <div><p class="stat-label">Completed</p><p class="stat-value" id="stat-completed">0</p></div>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-overdue" aria-hidden="true">!</span>
+              <div><p class="stat-label">Overdue</p><p class="stat-value" id="stat-overdue">0</p></div>
+            </article>
+            <article class="stat-card completion-card">
+              <span class="stat-icon stat-icon-total" aria-hidden="true">%</span>
+              <div><p class="stat-label">Completion rate</p><p class="stat-value"><span id="stat-completion-rate">0</span>%</p></div>
+            </article>
+          </section>
+
+          <section class="priority-report" aria-labelledby="priority-heading">
+            <div class="priority-report-heading">
+              <div><p class="eyebrow">AT A GLANCE</p><h2 id="priority-heading">Priority breakdown</h2></div>
             </div>
-            <form id="task-form">
-              <label for="task-title">Task name <span class="required-mark">*</span></label>
-              <input id="task-title" name="title" type="text" maxlength="200" required placeholder="e.g. Sketch project outline">
+            <div id="priority-breakdown" class="priority-breakdown"></div>
+          </section>
 
-              <label for="task-description">Description</label>
-              <textarea id="task-description" name="description" rows="3" maxlength="5000" placeholder="Add a few helpful details…"></textarea>
-
-              <div class="form-row">
+          <div class="workspace">
+            <section class="task-panel" aria-labelledby="tasks-heading">
+              <div class="section-heading">
                 <div>
-                  <label for="task-priority">Priority</label>
-                  <select id="task-priority" name="priority">
-                    <option value="low">Low</option>
-                    <option value="medium" selected>Medium</option>
-                    <option value="high">High</option>
+                  <p class="eyebrow">STAY ON TRACK</p>
+                  <h2 id="tasks-heading">Your tasks</h2>
+                </div>
+                <span class="task-count" id="visible-count" aria-live="polite">0 tasks</span>
+              </div>
+
+              <div class="filters" aria-label="Filter tasks">
+                <label class="search-box">
+                  <span class="visually-hidden">Search title and description</span>
+                  <span class="search-icon" aria-hidden="true">⌕</span>
+                  <input id="search-input" type="search" placeholder="Search all tasks…" maxlength="200">
+                </label>
+                <label><span class="visually-hidden">Filter title</span><input id="title-filter" placeholder="Title contains…" maxlength="200"></label>
+                <label><span class="visually-hidden">Filter description</span><input id="description-filter" placeholder="Description contains…" maxlength="200"></label>
+                <label><span class="visually-hidden">Filter by status</span>
+                  <select id="status-filter">
+                    <option value="all">All statuses</option>
+                    <option value="active">In progress</option>
+                    <option value="completed">Completed</option>
                   </select>
-                </div>
-                <div>
-                  <label for="task-due-date">Due date</label>
-                  <input id="task-due-date" name="due_date" type="date">
-                </div>
+                </label>
+                <label><span class="visually-hidden">Filter by category</span>
+                  <select id="category-filter"><option value="">All categories</option></select>
+                </label>
+                <label><span class="visually-hidden">Filter by priority</span>
+                  <select id="priority-filter">
+                    <option value="">All priorities</option>
+                    <option value="high">High priority</option>
+                    <option value="medium">Medium priority</option>
+                    <option value="low">Low priority</option>
+                  </select>
+                </label>
+                <label><span class="visually-hidden">Due on or after</span><input id="due-from-filter" type="date" aria-label="Due on or after"></label>
+                <label><span class="visually-hidden">Due on or before</span><input id="due-to-filter" type="date" aria-label="Due on or before"></label>
+                <label><span class="visually-hidden">Filter by shared user</span><input id="shared-user-filter" placeholder="Shared with username/email…" maxlength="200"></label>
               </div>
 
-              <label for="task-category">Category</label>
-              <input id="task-category" name="category" type="text" maxlength="80" placeholder="e.g. Work, Personal">
+              <div class="error-message" id="error-message" role="alert" hidden></div>
+              <div class="task-list" id="task-list" aria-live="polite"></div>
+            </section>
 
-              <div class="form-actions">
-                <button class="primary-button" id="save-task" type="submit">Add task <span aria-hidden="true">↗</span></button>
-                <button class="text-button" id="cancel-edit" type="button" hidden>Cancel</button>
+            <aside class="form-panel" aria-labelledby="form-heading">
+              <div class="form-heading">
+                <p class="eyebrow" id="form-eyebrow">ONE STEP AT A TIME</p>
+                <h2 id="form-heading">Add a task</h2>
+                <p>Give your next step a name. You can fill in the rest later.</p>
               </div>
-            </form>
-          </aside>
-        </div>
+              <form id="task-form">
+                <label for="task-title">Task name <span class="required-mark">*</span></label>
+                <input id="task-title" name="title" type="text" maxlength="200" required placeholder="e.g. Sketch project outline">
+
+                <label for="task-description">Description</label>
+                <textarea id="task-description" name="description" rows="3" maxlength="5000" placeholder="Add a few helpful details…"></textarea>
+
+                <div class="form-row">
+                  <div>
+                    <label for="task-priority">Priority</label>
+                    <select id="task-priority" name="priority">
+                      <option value="low">Low</option>
+                      <option value="medium" selected>Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="task-due-date">Due date</label>
+                    <input id="task-due-date" name="due_date" type="date">
+                  </div>
+                </div>
+
+                <label for="task-category">Category</label>
+                <input id="task-category" name="category" type="text" maxlength="80" placeholder="e.g. Work, Personal">
+
+                <label for="task-recurrence">Repeat</label>
+                <select id="task-recurrence" name="recurrence">
+                  <option value="">Does not repeat</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+
+                <div class="form-actions">
+                  <button class="primary-button" id="save-task" type="submit">Add task <span aria-hidden="true">↗</span></button>
+                  <button class="text-button" id="cancel-edit" type="button" hidden>Cancel</button>
+                </div>
+              </form>
+            </aside>
+          </div>
+        </section>
       </main>
 
+      <section class="notifications-panel" id="notifications-panel" aria-label="Notifications" hidden>
+        <div class="section-heading">
+          <h2>Notifications</h2>
+          <button class="text-button" id="close-notifications" type="button">Close</button>
+        </div>
+        <div id="notification-list" class="notification-list"></div>
+      </section>
+
+      <dialog id="share-dialog" class="share-dialog">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">WORK BETTER TOGETHER</p><h2>Share task</h2></div>
+          <button class="icon-button" id="close-share" type="button" aria-label="Close sharing dialog">×</button>
+        </div>
+        <p id="share-task-title" class="dialog-task-title"></p>
+        <div class="error-message" id="share-error" role="alert" hidden></div>
+        <form id="share-form">
+          <label for="share-user">Registered username or email</label>
+          <input id="share-user" name="user" maxlength="254" required>
+          <label for="share-permission">Permission</label>
+          <select id="share-permission" name="permission">
+            <option value="viewer">Viewer — can view and download</option>
+            <option value="editor">Editor — can edit and add files</option>
+          </select>
+          <button class="primary-button" type="submit">Share task</button>
+        </form>
+        <h3>People with access</h3>
+        <ul id="share-list" class="share-list"></ul>
+      </dialog>
+
+      <input id="attachment-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv" hidden>
       <footer class="footer">
         <span>One thing at a time.</span>
         <span>TaskFlow</span>

@@ -2,14 +2,16 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    TASKFLOW_DATABASE=/app/instance/taskflow.db
+    APP_ENV=production \
+    DATABASE_URL=sqlite:////app/instance/taskflow.db \
+    UPLOAD_FOLDER=/app/instance/uploads
 
 WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --uid 10001 appuser \
-    && mkdir -p /app/instance \
+    && mkdir -p /app/instance/uploads \
     && chown -R appuser:appuser /app
 
 COPY --chown=appuser:appuser . .
@@ -18,4 +20,4 @@ USER appuser
 EXPOSE 5000
 VOLUME ["/app/instance"]
 
-CMD ["python", "app.py"]
+CMD ["sh", "-c", "flask --app app db upgrade && gunicorn --bind 0.0.0.0:${PORT:-5000} --workers 2 --access-logfile - --error-logfile - app:app"]

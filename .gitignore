@@ -6,7 +6,10 @@ __pycache__/
 .coverage
 htmlcov/
 .env
+.env.*
+!.env.example
 instance/
 taskflow.db
 *.db-shm
 *.db-wal
+uploads/

@@ -1,20 +1,59 @@
+const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+const authScreen = document.querySelector("#auth-screen");
+const dashboard = document.querySelector("#dashboard");
+const authError = document.querySelector("#auth-error");
+const errorMessage = document.querySelector("#error-message");
+const accountActions = document.querySelector("#account-actions");
 const taskForm = document.querySelector("#task-form");
 const taskList = document.querySelector("#task-list");
-const errorMessage = document.querySelector("#error-message");
 const searchInput = document.querySelector("#search-input");
 const statusFilter = document.querySelector("#status-filter");
 const categoryFilter = document.querySelector("#category-filter");
-const saveTaskButton = document.querySelector("#save-task");
-const cancelEditButton = document.querySelector("#cancel-edit");
-const themeToggle = document.querySelector("#theme-toggle");
+const priorityFilter = document.querySelector("#priority-filter");
+const titleFilter = document.querySelector("#title-filter");
+const descriptionFilter = document.querySelector("#description-filter");
+const dueFromFilter = document.querySelector("#due-from-filter");
+const dueToFilter = document.querySelector("#due-to-filter");
+const sharedUserFilter = document.querySelector("#shared-user-filter");
+const attachmentInput = document.querySelector("#attachment-input");
+const shareDialog = document.querySelector("#share-dialog");
 
 let editingTaskId = null;
+let selectedShareTask = null;
+let attachmentTaskId = null;
 let searchTimer = null;
+let filterTimer = null;
 let currentTasks = [];
+
+function setCsrfToken(token) {
+  if (token) csrfMeta.content = token;
+}
+
+function showAuthError(message) {
+  authError.textContent = message;
+  authError.hidden = false;
+}
+
+function clearAuthError() {
+  authError.textContent = "";
+  authError.hidden = true;
+}
 
 function showError(message) {
   errorMessage.textContent = message;
   errorMessage.hidden = false;
+}
+
+function showShareError(message) {
+  const shareError = document.querySelector("#share-error");
+  shareError.textContent = message;
+  shareError.hidden = false;
+}
+
+function clearShareError() {
+  const shareError = document.querySelector("#share-error");
+  shareError.textContent = "";
+  shareError.hidden = true;
 }
 
 function clearError() {
@@ -23,12 +62,34 @@ function clearError() {
 }
 
 async function apiRequest(url, options = {}) {
-  const response = await fetch(url, options);
-  const result = await response.json();
+  const headers = new Headers(options.headers || {});
+  const method = (options.method || "GET").toUpperCase();
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    headers.set("X-CSRFToken", csrfMeta.content);
+  }
+  const response = await fetch(url, { ...options, headers, credentials: "same-origin" });
+  let result;
+  try {
+    result = await response.json();
+  } catch (_error) {
+    throw new Error("The server returned an invalid response.");
+  }
+  if (response.status === 401 && !url.startsWith("/api/auth/")) {
+    showSignedOut();
+    showAuthError(result.error || "Your session expired. Please sign in again.");
+  }
   if (!response.ok) {
     throw new Error(result.error || "The request could not be completed.");
   }
   return result;
+}
+
+async function postJson(url, payload) {
+  return apiRequest(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 function appendText(parent, tagName, className, text) {
@@ -60,6 +121,47 @@ function isOverdue(task) {
   return task.due_date < localToday;
 }
 
+function createAction(label, action, className = "task-action") {
+  const button = document.createElement("button");
+  button.className = className;
+  button.type = "button";
+  button.dataset.action = action;
+  button.textContent = label;
+  return button;
+}
+
+function renderAttachmentList(task, container) {
+  apiRequest(`/api/tasks/${task.id}/attachments`)
+    .then(({ attachments }) => {
+      container.replaceChildren();
+      if (attachments.length === 0) {
+        appendText(container, "p", "attachment-empty", "No files attached yet.");
+      }
+      attachments.forEach((attachment) => {
+        const row = document.createElement("div");
+        row.className = "attachment-row";
+        const link = document.createElement("a");
+        link.href = `/api/attachments/${attachment.id}/download`;
+        link.textContent = `${attachment.filename} · ${formatBytes(attachment.size)}`;
+        row.append(link);
+        if (task.can_edit) {
+          const remove = createAction("Remove", "delete-attachment", "task-action delete");
+          remove.dataset.attachmentId = String(attachment.id);
+          row.append(remove);
+        }
+        container.append(row);
+      });
+      container.hidden = false;
+    })
+    .catch((error) => showError(error.message));
+}
+
+function formatBytes(size) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function renderTask(task) {
   const card = document.createElement("article");
   card.className = `task-card${task.completed ? " is-completed" : ""}`;
@@ -69,6 +171,7 @@ function renderTask(task) {
   completeButton.className = `task-check${task.completed ? " is-completed" : ""}`;
   completeButton.type = "button";
   completeButton.dataset.action = "toggle";
+  completeButton.disabled = !task.can_edit;
   completeButton.setAttribute(
     "aria-label",
     task.completed ? `Mark ${task.title} in progress` : `Complete ${task.title}`,
@@ -79,7 +182,13 @@ function renderTask(task) {
 
   const main = document.createElement("div");
   main.className = "task-main";
-  appendText(main, "h3", "task-title", task.title);
+  const titleRow = document.createElement("div");
+  titleRow.className = "task-title-row";
+  appendText(titleRow, "h3", "task-title", task.title);
+  if (task.permission !== "owner") {
+    appendText(titleRow, "span", "badge shared-badge", `${task.permission} · ${task.owner}`);
+  }
+  main.append(titleRow);
   if (task.description) {
     appendText(main, "p", "task-description", task.description);
   }
@@ -93,6 +202,9 @@ function renderTask(task) {
     `${task.priority[0].toUpperCase()}${task.priority.slice(1)} priority`,
   );
   appendText(metadata, "span", "badge", task.category);
+  if (task.recurrence) {
+    appendText(metadata, "span", "badge recurrence-badge", `Repeats ${task.recurrence}`);
+  }
   if (task.due_date) {
     appendText(
       metadata,
@@ -102,22 +214,20 @@ function renderTask(task) {
     );
   }
   main.append(metadata);
+
+  const attachmentPanel = document.createElement("div");
+  attachmentPanel.className = "attachment-list";
+  attachmentPanel.hidden = true;
+  main.append(attachmentPanel);
   card.append(main);
 
   const actions = document.createElement("div");
   actions.className = "task-actions";
-  const editButton = document.createElement("button");
-  editButton.className = "task-action";
-  editButton.type = "button";
-  editButton.dataset.action = "edit";
-  editButton.textContent = "Edit";
-  actions.append(editButton);
-  const deleteButton = document.createElement("button");
-  deleteButton.className = "task-action delete";
-  deleteButton.type = "button";
-  deleteButton.dataset.action = "delete";
-  deleteButton.textContent = "Delete";
-  actions.append(deleteButton);
+  if (task.can_edit) actions.append(createAction("Edit", "edit"));
+  actions.append(createAction(`Files (${task.attachment_count})`, "attachments"));
+  if (task.can_edit) actions.append(createAction("Add file", "add-attachment"));
+  if (task.can_share) actions.append(createAction("Share", "share"));
+  if (task.can_delete) actions.append(createAction("Delete", "delete", "task-action delete"));
   card.append(actions);
   return card;
 }
@@ -127,7 +237,6 @@ function renderTasks(tasks) {
   taskList.replaceChildren();
   document.querySelector("#visible-count").textContent =
     `${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`;
-
   if (tasks.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
@@ -144,6 +253,7 @@ function renderStats(stats) {
   document.querySelector("#stat-active").textContent = String(stats.active);
   document.querySelector("#stat-completed").textContent = String(stats.completed);
   document.querySelector("#stat-overdue").textContent = String(stats.overdue);
+  document.querySelector("#stat-completion-rate").textContent = String(stats.completion_rate);
 
   const selectedCategory = categoryFilter.value;
   categoryFilter.replaceChildren();
@@ -151,7 +261,7 @@ function renderStats(stats) {
   allCategories.value = "";
   allCategories.textContent = "All categories";
   categoryFilter.append(allCategories);
-  stats.by_category.forEach(({ category }) => {
+  stats.categories.forEach((category) => {
     const option = document.createElement("option");
     option.value = category;
     option.textContent = category;
@@ -160,16 +270,47 @@ function renderStats(stats) {
   if ([...categoryFilter.options].some((option) => option.value === selectedCategory)) {
     categoryFilter.value = selectedCategory;
   }
+
+  const breakdown = document.querySelector("#priority-breakdown");
+  breakdown.replaceChildren();
+  for (const priority of ["high", "medium", "low"]) {
+    const count = stats.by_priority[priority] || 0;
+    const row = document.createElement("div");
+    row.className = "priority-row";
+    appendText(row, "span", `priority-dot priority-dot-${priority}`, "");
+    appendText(row, "span", "priority-name", `${priority[0].toUpperCase()}${priority.slice(1)}`);
+    const track = document.createElement("div");
+    track.className = "priority-track";
+    const bar = document.createElement("progress");
+    bar.className = `priority-bar priority-bar-${priority}`;
+    bar.max = Math.max(stats.total, 1);
+    bar.value = count;
+    bar.setAttribute("aria-label", `${count} ${priority} priority tasks`);
+    track.append(bar);
+    row.append(track);
+    appendText(row, "span", "priority-count", String(count));
+    breakdown.append(row);
+  }
 }
 
 async function loadDashboard() {
   clearError();
+  const params = new URLSearchParams();
+  const filters = [
+    ["search", searchInput.value.trim()],
+    ["title", titleFilter.value.trim()],
+    ["description", descriptionFilter.value.trim()],
+    ["status", statusFilter.value === "all" ? "" : statusFilter.value],
+    ["category", categoryFilter.value],
+    ["priority", priorityFilter.value],
+    ["due_from", dueFromFilter.value],
+    ["due_to", dueToFilter.value],
+    ["shared_user", sharedUserFilter.value.trim()],
+  ];
+  filters.forEach(([key, value]) => {
+    if (value) params.set(key, value);
+  });
   try {
-    const params = new URLSearchParams();
-    const search = searchInput.value.trim();
-    if (search) params.set("search", search);
-    if (statusFilter.value !== "all") params.set("status", statusFilter.value);
-    if (categoryFilter.value) params.set("category", categoryFilter.value);
     const query = params.toString();
     const [taskResult, stats] = await Promise.all([
       apiRequest(`/api/tasks${query ? `?${query}` : ""}`),
@@ -187,8 +328,8 @@ function resetForm() {
   editingTaskId = null;
   document.querySelector("#form-heading").textContent = "Add a task";
   document.querySelector("#form-eyebrow").textContent = "ONE STEP AT A TIME";
-  saveTaskButton.firstChild.textContent = "Add task ";
-  cancelEditButton.hidden = true;
+  document.querySelector("#save-task").firstChild.textContent = "Add task ";
+  document.querySelector("#cancel-edit").hidden = true;
 }
 
 function startEditing(task) {
@@ -198,13 +339,107 @@ function startEditing(task) {
   taskForm.elements.priority.value = task.priority;
   taskForm.elements.category.value = task.category;
   taskForm.elements.due_date.value = task.due_date || "";
+  taskForm.elements.recurrence.value = task.recurrence || "";
   document.querySelector("#form-heading").textContent = "Edit task";
   document.querySelector("#form-eyebrow").textContent = "MAKE IT YOUR OWN";
-  saveTaskButton.firstChild.textContent = "Save changes ";
-  cancelEditButton.hidden = false;
+  document.querySelector("#save-task").firstChild.textContent = "Save changes ";
+  document.querySelector("#cancel-edit").hidden = false;
   taskForm.elements.title.focus();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
+
+function updateAuthToken(response) {
+  setCsrfToken(response.csrf_token);
+}
+
+function showSignedOut() {
+  authScreen.hidden = false;
+  dashboard.hidden = true;
+  accountActions.hidden = true;
+  notificationsPanel.hidden = true;
+  document.querySelector("#notifications-toggle").setAttribute("aria-expanded", "false");
+}
+
+function showSignedIn(user) {
+  authScreen.hidden = true;
+  dashboard.hidden = false;
+  accountActions.hidden = false;
+  document.querySelector("#account-name").textContent = user.username;
+  clearAuthError();
+  loadDashboard();
+  loadNotifications();
+}
+
+async function loadAuthState() {
+  try {
+    const result = await apiRequest("/api/auth/me");
+    if (result.authenticated) showSignedIn(result.user);
+    else showSignedOut();
+  } catch (error) {
+    showAuthError(error.message);
+    showSignedOut();
+  }
+}
+
+function switchAuthTab(tab) {
+  const loginSelected = tab === "login";
+  document.querySelector("#login-form").hidden = !loginSelected;
+  document.querySelector("#register-form").hidden = loginSelected;
+  document.querySelector("#login-tab").classList.toggle("is-active", loginSelected);
+  document.querySelector("#register-tab").classList.toggle("is-active", !loginSelected);
+  document.querySelector("#login-tab").setAttribute("aria-selected", String(loginSelected));
+  document.querySelector("#register-tab").setAttribute("aria-selected", String(!loginSelected));
+  clearAuthError();
+}
+
+document.querySelector("#login-tab").addEventListener("click", () => switchAuthTab("login"));
+document.querySelector("#register-tab").addEventListener("click", () => switchAuthTab("register"));
+
+document.querySelector("#login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  clearAuthError();
+  const data = new FormData(event.currentTarget);
+  try {
+    const result = await postJson("/api/auth/login", {
+      identity: String(data.get("identity")).trim(),
+      password: String(data.get("password")),
+    });
+    updateAuthToken(result);
+    event.currentTarget.reset();
+    showSignedIn(result.user);
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+document.querySelector("#register-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  clearAuthError();
+  const data = new FormData(event.currentTarget);
+  try {
+    const result = await postJson("/api/auth/register", {
+      username: String(data.get("username")).trim(),
+      email: String(data.get("email")).trim(),
+      password: String(data.get("password")),
+    });
+    updateAuthToken(result);
+    event.currentTarget.reset();
+    showSignedIn(result.user);
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+document.querySelector("#logout-button").addEventListener("click", async () => {
+  try {
+    const result = await apiRequest("/api/auth/logout", { method: "POST" });
+    updateAuthToken(result);
+    showSignedOut();
+    switchAuthTab("login");
+  } catch (error) {
+    showError(error.message);
+  }
+});
 
 taskForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -216,6 +451,7 @@ taskForm.addEventListener("submit", async (event) => {
     priority: String(formData.get("priority")),
     category: String(formData.get("category") || "").trim(),
     due_date: String(formData.get("due_date") || "") || null,
+    recurrence: String(formData.get("recurrence") || "") || null,
   };
   const isEditing = editingTaskId !== null;
   const url = isEditing ? `/api/tasks/${editingTaskId}` : "/api/tasks";
@@ -232,12 +468,78 @@ taskForm.addEventListener("submit", async (event) => {
   }
 });
 
-cancelEditButton.addEventListener("click", resetForm);
+document.querySelector("#cancel-edit").addEventListener("click", resetForm);
+
+async function loadShares(task) {
+  const result = await apiRequest(`/api/tasks/${task.id}/shares`);
+  const list = document.querySelector("#share-list");
+  list.replaceChildren();
+  if (result.shares.length === 0) appendText(list, "li", "empty-share", "Not shared yet.");
+  result.shares.forEach((share) => {
+    const item = document.createElement("li");
+    const details = document.createElement("span");
+    details.textContent = `${share.username} · ${share.permission}`;
+    item.append(details);
+    const remove = createAction("Remove", "remove-share", "task-action delete");
+    remove.dataset.userId = String(share.user_id);
+    item.append(remove);
+    list.append(item);
+  });
+}
+
+async function openShareDialog(task) {
+  selectedShareTask = task;
+  clearShareError();
+  document.querySelector("#share-task-title").textContent = task.title;
+  document.querySelector("#share-user").value = "";
+  document.querySelector("#share-permission").value = "viewer";
+  try {
+    await loadShares(task);
+    shareDialog.showModal();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+document.querySelector("#share-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedShareTask) return;
+  const data = new FormData(event.currentTarget);
+  try {
+    await postJson(`/api/tasks/${selectedShareTask.id}/shares`, {
+      user: String(data.get("user")).trim(),
+      permission: String(data.get("permission")),
+    });
+    event.currentTarget.reset();
+    await loadShares(selectedShareTask);
+    await loadDashboard();
+  } catch (error) {
+    showShareError(error.message);
+  }
+});
+
+document.querySelector("#share-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-action='remove-share']");
+  if (!button || !selectedShareTask) return;
+  try {
+    await apiRequest(
+      `/api/tasks/${selectedShareTask.id}/shares/${button.dataset.userId}`,
+      { method: "DELETE" },
+    );
+    await loadShares(selectedShareTask);
+    await loadDashboard();
+  } catch (error) {
+    showShareError(error.message);
+  }
+});
+
+document.querySelector("#close-share").addEventListener("click", () => shareDialog.close());
 
 taskList.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
   const card = button.closest("[data-task-id]");
+  if (!card) return;
   const taskId = Number(card.dataset.taskId);
   const task = currentTasks.find((item) => item.id === taskId);
   if (!task) return;
@@ -247,10 +549,27 @@ taskList.addEventListener("click", async (event) => {
     startEditing(task);
     return;
   }
-  if (button.dataset.action === "delete") {
-    if (!window.confirm(`Delete "${task.title}"? This cannot be undone.`)) return;
+  if (button.dataset.action === "share") {
+    await openShareDialog(task);
+    return;
+  }
+  if (button.dataset.action === "attachments") {
+    const panel = card.querySelector(".attachment-list");
+    if (panel.hidden) renderAttachmentList(task, panel);
+    else panel.hidden = true;
+    return;
+  }
+  if (button.dataset.action === "add-attachment") {
+    attachmentTaskId = task.id;
+    attachmentInput.click();
+    return;
+  }
+  if (button.dataset.action === "delete-attachment") {
     try {
-      await apiRequest(`/api/tasks/${taskId}`, { method: "DELETE" });
+      await apiRequest(`/api/attachments/${button.dataset.attachmentId}`, {
+        method: "DELETE",
+      });
+      renderAttachmentList(task, card.querySelector(".attachment-list"));
       await loadDashboard();
     } catch (error) {
       showError(error.message);
@@ -268,19 +587,119 @@ taskList.addEventListener("click", async (event) => {
     } catch (error) {
       showError(error.message);
     }
+    return;
+  }
+  if (button.dataset.action === "delete") {
+    if (!window.confirm(`Delete "${task.title}"? This also removes its attachments.`)) return;
+    try {
+      await apiRequest(`/api/tasks/${taskId}`, { method: "DELETE" });
+      await loadDashboard();
+    } catch (error) {
+      showError(error.message);
+    }
   }
 });
 
-searchInput.addEventListener("input", () => {
-  window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(loadDashboard, 200);
+attachmentInput.addEventListener("change", async () => {
+  const file = attachmentInput.files[0];
+  if (!file || attachmentTaskId === null) return;
+  const formData = new FormData();
+  formData.append("file", file);
+  try {
+    await apiRequest(`/api/tasks/${attachmentTaskId}/attachments`, {
+      method: "POST",
+      body: formData,
+    });
+    await loadDashboard();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    attachmentInput.value = "";
+    attachmentTaskId = null;
+  }
 });
-statusFilter.addEventListener("change", loadDashboard);
-categoryFilter.addEventListener("change", loadDashboard);
+
+const notificationsPanel = document.querySelector("#notifications-panel");
+
+async function loadNotifications() {
+  try {
+    const result = await apiRequest("/api/notifications");
+    document.querySelector("#notification-count").textContent = String(result.unread_count);
+    const list = document.querySelector("#notification-list");
+    list.replaceChildren();
+    if (result.notifications.length === 0) {
+      appendText(list, "p", "empty-state", "You’re all caught up.");
+      return;
+    }
+    result.notifications.forEach((notification) => {
+      const item = document.createElement("article");
+      item.className = `notification-item${notification.read ? "" : " is-unread"}`;
+      appendText(item, "h3", "", notification.title);
+      appendText(item, "p", "", notification.message);
+      const dateLabel = new Date(notification.created_at).toLocaleString();
+      appendText(item, "time", "", dateLabel);
+      if (!notification.read) {
+        const markRead = createAction("Mark read", "read-notification");
+        markRead.dataset.notificationId = String(notification.id);
+        item.append(markRead);
+      }
+      list.append(item);
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+document.querySelector("#notifications-toggle").addEventListener("click", async () => {
+  const isOpen = !notificationsPanel.hidden;
+  notificationsPanel.hidden = isOpen;
+  document.querySelector("#notifications-toggle").setAttribute("aria-expanded", String(!isOpen));
+  if (!isOpen) await loadNotifications();
+});
+document.querySelector("#close-notifications").addEventListener("click", () => {
+  notificationsPanel.hidden = true;
+  document.querySelector("#notifications-toggle").setAttribute("aria-expanded", "false");
+});
+
+document.querySelector("#notification-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-action='read-notification']");
+  if (!button) return;
+  try {
+    await apiRequest(`/api/notifications/${button.dataset.notificationId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ read: true }),
+    });
+    await loadNotifications();
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
+const searchFilters = [
+  searchInput,
+  titleFilter,
+  descriptionFilter,
+  sharedUserFilter,
+];
+searchFilters.forEach((input) => {
+  input.addEventListener("input", () => {
+    window.clearTimeout(filterTimer);
+    filterTimer = window.setTimeout(loadDashboard, 250);
+  });
+});
+[
+  statusFilter,
+  categoryFilter,
+  priorityFilter,
+  dueFromFilter,
+  dueToFilter,
+].forEach((filter) => filter.addEventListener("change", loadDashboard));
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   const dark = theme === "dark";
+  const themeToggle = document.querySelector("#theme-toggle");
   themeToggle.setAttribute("aria-pressed", String(dark));
   document.querySelector("#theme-icon").textContent = dark ? "☀" : "☾";
   document.querySelector("#theme-label").textContent = dark ? "Light mode" : "Dark mode";
@@ -293,7 +712,7 @@ try {
   savedTheme = null;
 }
 applyTheme(savedTheme === "dark" ? "dark" : "light");
-themeToggle.addEventListener("click", () => {
+document.querySelector("#theme-toggle").addEventListener("click", () => {
   const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(nextTheme);
   try {
@@ -309,4 +728,8 @@ document.querySelector("#today-label").textContent = new Intl.DateTimeFormat(und
   day: "numeric",
 }).format(new Date());
 
-loadDashboard();
+document.querySelector("#close-notifications").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") notificationsPanel.hidden = true;
+});
+
+loadAuthState();

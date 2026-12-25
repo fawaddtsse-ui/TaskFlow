@@ -1,0 +1,132 @@
+from datetime import datetime, timezone
+
+from flask_login import UserMixin
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from extensions import db
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+class User(UserMixin, db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(32), unique=True, nullable=False, index=True)
+    email = db.Column(db.String(254), unique=True, nullable=False, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+    tasks = db.relationship("Task", back_populates="owner", cascade="all, delete-orphan")
+    shares = db.relationship("TaskShare", back_populates="user", cascade="all, delete-orphan")
+    notifications = db.relationship(
+        "Notification", back_populates="user", cascade="all, delete-orphan"
+    )
+
+    def set_password(self, password):
+        self.password_hash = generate_password_hash(password)
+
+    def check_password(self, password):
+        return check_password_hash(self.password_hash, password)
+
+
+class Task(db.Model):
+    __table_args__ = (
+        db.CheckConstraint(
+            "priority IN ('low', 'medium', 'high')", name="ck_task_priority"
+        ),
+        db.CheckConstraint(
+            "recurrence IS NULL OR recurrence IN ('daily', 'weekly', 'monthly')",
+            name="ck_task_recurrence",
+        ),
+        db.UniqueConstraint("recurrence_source_id", name="uq_task_recurrence_source"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    owner_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    title = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text, nullable=False, default="")
+    priority = db.Column(db.String(16), nullable=False, default="medium")
+    category = db.Column(db.String(80), nullable=False, default="General", index=True)
+    due_date = db.Column(db.Date, nullable=True, index=True)
+    completed = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    recurrence = db.Column(db.String(16), nullable=True)
+    recurrence_source_id = db.Column(
+        db.Integer, db.ForeignKey("task.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = db.Column(
+        db.DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    owner = db.relationship("User", back_populates="tasks", foreign_keys=[owner_id])
+    shares = db.relationship(
+        "TaskShare", back_populates="task", cascade="all, delete-orphan"
+    )
+    attachments = db.relationship(
+        "Attachment", back_populates="task", cascade="all, delete-orphan"
+    )
+    recurrence_source = db.relationship(
+        "Task", remote_side=[id], foreign_keys=[recurrence_source_id]
+    )
+
+
+class TaskShare(db.Model):
+    __table_args__ = (
+        db.UniqueConstraint("task_id", "user_id", name="uq_task_share_user"),
+        db.CheckConstraint(
+            "permission IN ('viewer', 'editor')", name="ck_task_share_permission"
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(
+        db.Integer, db.ForeignKey("task.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    permission = db.Column(db.String(16), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+    task = db.relationship("Task", back_populates="shares")
+    user = db.relationship("User", back_populates="shares")
+
+
+class Attachment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(
+        db.Integer, db.ForeignKey("task.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    uploaded_by_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="RESTRICT"), nullable=False
+    )
+    storage_key = db.Column(db.String(255), unique=True, nullable=False)
+    original_filename = db.Column(db.String(255), nullable=False)
+    content_type = db.Column(db.String(100), nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+    task = db.relationship("Task", back_populates="attachments")
+    uploaded_by = db.relationship("User")
+
+
+class Notification(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id = db.Column(
+        db.Integer, db.ForeignKey("task.id", ondelete="SET NULL"), nullable=True
+    )
+    dedupe_key = db.Column(db.String(255), unique=True, nullable=True)
+    title = db.Column(db.String(200), nullable=False)
+    message = db.Column(db.String(500), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    read_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    email_sent_at = db.Column(db.DateTime(timezone=True), nullable=True)
+
+    user = db.relationship("User", back_populates="notifications")
+    task = db.relationship("Task")
