@@ -546,6 +546,92 @@ textarea:focus-visible {
   box-shadow: 0 5px 14px rgb(113 99 217 / 18%);
 }
 
+.task-toolbar,
+.pagination {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pagination {
+  justify-content: center;
+  margin-top: 22px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.template-controls {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 18px;
+}
+
+.tag-badge {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.checklist-panel {
+  width: 100%;
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.subtask-list {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.subtask-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.subtask-toggle {
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.history-panel {
+  position: fixed;
+  z-index: 5;
+  right: 20px;
+  bottom: 20px;
+  width: min(440px, calc(100vw - 40px));
+  max-height: min(70vh, 620px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.history-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.history-item p {
+  margin: 5px 0;
+  color: var(--muted);
+}
+
+.history-item time {
+  color: var(--subtle);
+  font-size: 11px;
+}
+
 .topbar-actions {
   gap: 22px;
 }

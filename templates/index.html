@@ -4,21 +4,21 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f6fa">
-    <meta name="application-name" content="Kraken 1.1">
-    <meta name="description" content="Kraken 1.1 task manager">
+    <meta name="application-name" content="Karken 1.2">
+    <meta name="description" content="Karken 1.2 task manager">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Kraken 1.1 — make room for what matters</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/kraken-icon.svg') }}">
-    <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/kraken-icon.svg') }}">
+    <title>Karken 1.2 — make room for what matters</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/karken-icon.svg') }}">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/karken-icon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
   </head>
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <a class="brand" href="/" aria-label="Kraken 1.1 home">
-          <img class="brand-mark" src="{{ url_for('static', filename='img/kraken-icon.svg') }}" alt="" width="34" height="34">
-          <span>Kraken</span>
+        <a class="brand" href="/" aria-label="Karken 1.2 home">
+          <img class="brand-mark" src="{{ url_for('static', filename='img/karken-icon.svg') }}" alt="" width="34" height="34">
+          <span>Karken</span>
         </a>
         <div class="topbar-actions">
           <span class="today-label" id="today-label"></span>
@@ -120,7 +120,13 @@
                   <p class="eyebrow">STAY ON TRACK</p>
                   <h2 id="tasks-heading">Your tasks</h2>
                 </div>
-                <span class="task-count" id="visible-count" aria-live="polite">0 tasks</span>
+                <div class="task-toolbar">
+                  <span class="task-count" id="visible-count" aria-live="polite">0 tasks</span>
+                  <a class="text-button" href="/api/export?format=json">Export JSON</a>
+                  <a class="text-button" href="/api/export?format=csv">Export CSV</a>
+                  <button class="text-button" id="import-trigger" type="button">Import</button>
+                  <input id="import-input" type="file" accept=".json,.csv" hidden>
+                </div>
               </div>
 
               <div class="filters" aria-label="Filter tasks">
@@ -131,6 +137,7 @@
                 </label>
                 <label><span class="visually-hidden">Filter title</span><input id="title-filter" placeholder="Title contains…" maxlength="200"></label>
                 <label><span class="visually-hidden">Filter description</span><input id="description-filter" placeholder="Description contains…" maxlength="200"></label>
+                <label><span class="visually-hidden">Filter by tag</span><input id="tag-filter" placeholder="Tag…" maxlength="40"></label>
                 <label><span class="visually-hidden">Filter by status</span>
                   <select id="status-filter">
                     <option value="all">All statuses</option>
@@ -156,6 +163,11 @@
 
               <div class="error-message" id="error-message" role="alert" hidden></div>
               <div class="task-list" id="task-list" aria-live="polite"></div>
+              <nav class="pagination" aria-label="Task list pages">
+                <button class="text-button" id="previous-page" type="button" disabled>Previous</button>
+                <span id="page-label">Page 1 of 1</span>
+                <button class="text-button" id="next-page" type="button" disabled>Next</button>
+              </nav>
             </section>
 
             <aside class="form-panel" aria-labelledby="form-heading">
@@ -163,6 +175,11 @@
                 <p class="eyebrow" id="form-eyebrow">ONE STEP AT A TIME</p>
                 <h2 id="form-heading">Add a task</h2>
                 <p>Give your next step a name. You can fill in the rest later.</p>
+              </div>
+              <div class="template-controls">
+                <label for="template-select">Task template</label>
+                <select id="template-select"><option value="">Choose a template…</option></select>
+                <button class="text-button" id="save-template" type="button">Save form as template</button>
               </div>
               <form id="task-form">
                 <label for="task-title">Task name <span class="required-mark">*</span></label>
@@ -188,6 +205,9 @@
 
                 <label for="task-category">Category</label>
                 <input id="task-category" name="category" type="text" maxlength="80" placeholder="e.g. Work, Personal">
+
+                <label for="task-tags">Tags <span class="field-hint">(comma-separated)</span></label>
+                <input id="task-tags" name="tags" type="text" maxlength="820" placeholder="e.g. planning, urgent">
 
                 <label for="task-recurrence">Repeat</label>
                 <select id="task-recurrence" name="recurrence">
@@ -237,9 +257,16 @@
       </dialog>
 
       <input id="attachment-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv" hidden>
+      <section id="history-dialog" class="history-panel" aria-label="Task activity" hidden>
+        <div class="section-heading">
+          <h2 id="history-heading">Task activity</h2>
+          <button class="text-button" id="close-history" type="button">Close</button>
+        </div>
+        <div id="history-list"></div>
+      </section>
       <footer class="footer">
         <span>One thing at a time.</span>
-        <span>Kraken 1.1</span>
+        <span>Karken 1.2</span>
       </footer>
     </div>
   </body>

@@ -24,20 +24,25 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Apply database migrations
         run: flask --app app db upgrade
+      - name: Check migration state
+        run: flask --app app db check
       - name: Run tests
         run: pytest -q
       - name: Check JavaScript syntax
         run: node --check static/js/app.js
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
       - name: Build Docker image
-        run: docker build -t kraken-ci .
+        run: docker buildx build --load --tag karken-ci --cache-from type=gha --cache-to type=gha,mode=max .
       - name: Smoke-test Docker image
         run: |
-          docker run --rm -d --name kraken-ci -e APP_ENV=development -p 127.0.0.1:5000:5000 kraken-ci
+          docker run --rm -d --name karken-ci -e APP_ENV=development -p 127.0.0.1:5000:5000 karken-ci
           for attempt in $(seq 1 20); do
             if curl --fail --silent http://127.0.0.1:5000/health; then
               break
             fi
             sleep 1
           done
+          curl --fail --silent http://127.0.0.1:5000/health | grep -q '"version":"1.2"'
           curl --fail --silent --output /dev/null http://127.0.0.1:5000/
-          docker stop kraken-ci
+          docker stop karken-ci

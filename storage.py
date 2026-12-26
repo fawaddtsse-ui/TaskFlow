@@ -6,7 +6,7 @@ from flask import current_app
 
 class AttachmentStorage:
     def _backend(self):
-        return current_app.config["KRAKEN_STORAGE_BACKEND"]
+        return current_app.config["KARKEN_STORAGE_BACKEND"]
 
     def _s3_client(self):
         return boto3.client(

@@ -1,8 +1,9 @@
-# Kraken 1.1
+# Karken 1.2
 
-Kraken 1.1 is a Flask task manager with private accounts, SQLite or PostgreSQL
+Karken 1.2 is a Flask task manager with private accounts, SQLite or PostgreSQL
 storage, task sharing, due-date reminders, recurring tasks, protected file
-attachments, advanced search, and a responsive dashboard.
+attachments, checklists, tags, reusable task templates, import/export, activity
+history, advanced search, and a responsive dashboard.
 
 ## Local setup
 
@@ -38,7 +39,7 @@ All credentials are supplied through environment variables or an excluded
 | `SECRET_KEY` | Flask signing and CSRF key; required when `APP_ENV=production` |
 | `APP_ENV` | Use `production` to require a key and secure session cookies |
 | `DATABASE_URL` | SQLAlchemy URL; defaults to local SQLite |
-| `KRAKEN_STORAGE_BACKEND` | `local` (default) or `s3` |
+| `KARKEN_STORAGE_BACKEND` | `local` (default) or `s3` |
 | `UPLOAD_FOLDER` | Local attachment directory |
 | `S3_BUCKET` | Required for S3-compatible storage |
 | `S3_ENDPOINT_URL` | Optional S3-compatible endpoint, such as a private object store |
@@ -47,8 +48,12 @@ All credentials are supplied through environment variables or an excluded
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional SMTP authentication; provide both or neither |
 | `SMTP_FROM` | Sender address; required when `SMTP_HOST` is set |
 | `SMTP_USE_TLS`, `SMTP_USE_SSL` | Choose STARTTLS (default) or implicit TLS, not both |
-| `KRAKEN_COOKIE_SECURE` | Force secure cookies outside production when set to `true` |
+| `KARKEN_COOKIE_SECURE` | Force secure cookies outside production when set to `true` |
 | `PORT` | HTTP port (default `5000`) |
+
+The default SQLite filename remains `kraken.db` to preserve data from earlier
+releases. Legacy `KRAKEN_*` and `TASKFLOW_*` configuration names are also
+accepted during upgrades; use the `KARKEN_*` names for new deployments.
 
 For PostgreSQL, set `DATABASE_URL` to a `postgresql+psycopg://...` URL obtained
 from your deployment secret manager. The `psycopg` driver is included. SQLite
@@ -93,16 +98,28 @@ and optional daily, weekly, or monthly recurrence. Completing a recurring task
 creates the next occurrence; monthly dates are clamped to the last day of the
 target month when needed.
 
-The dashboard provides completion rate, overdue totals, and priority
-breakdown. Search supports free-text plus title, description, category,
-priority, status, due-date range, and shared-user filters. Filter query
-parameters are documented below.
+The dashboard provides completion rate, overdue totals, priority breakdown,
+tag filtering, and keyboard shortcuts (`/` to focus search, `n` to start a
+task, and `Escape` to close panels). Task lists are paginated at 50 items by
+default and capped at 100 per page. Statistics and per-user filtered task
+results use a short-lived database-backed cache that is invalidated after
+changes, so it works across application workers.
+
+Search supports free-text plus title, description, category, tag, priority,
+status, due-date range, and shared-user filters. Filter query parameters are
+documented below. Checklist items, tags, and task activity follow the parent
+task's sharing permissions.
+
+Templates are private to their owner and can be applied to create tasks.
+JSON and CSV exports include task tags and subtasks; imports accept JSON or CSV
+and create tasks owned by the signed-in user. Imports are limited to 500 tasks
+per request. CSV export protects spreadsheet formula cells.
 
 ## Reminders and notifications
 
-Kraken creates deduplicated in-app due-date notifications for active tasks
-that are due today or overdue. Schedule this command to run daily using your
-deployment's scheduler:
+Due-date reminders run as a background CLI job, not in the web request path.
+The command creates deduplicated in-app notifications and optionally sends
+configured email. Schedule it with your deployment's scheduler:
 
 ```bash
 flask --app app send-reminders
@@ -110,8 +127,7 @@ flask --app app send-reminders
 
 If `SMTP_HOST` and the sender address are configured, the command also emails
 each task owner and shared user. SMTP failures are surfaced and unsent reminder
-emails remain eligible for retry. No background scheduler is bundled with the
-web process.
+emails remain eligible for retry. No background scheduler is bundled with the web process.
 
 ## Attachments
 
@@ -144,11 +160,22 @@ endpoints and `/api/auth/me`. Mutating requests require CSRF protection.
 | `PATCH` | `/api/notifications/<id>` | Mark a notification read/unread |
 | `GET` | `/api/stats` | Accessible-task completion, overdue, and priority totals |
 | `POST` | `/api/seed` | Add sample tasks to the signed-in user's empty task list |
+| `GET`, `POST` | `/api/tasks/<id>/subtasks` | List or add checklist items |
+| `PATCH`, `DELETE` | `/api/subtasks/<id>` | Update or remove an authorized checklist item |
+| `GET` | `/api/tasks/<id>/activity` | Read authorized task activity |
+| `GET`, `POST` | `/api/templates` | List or create private task templates |
+| `GET`, `DELETE` | `/api/templates/<id>` | Read or delete an owned template |
+| `POST` | `/api/templates/<id>/apply` | Create a task from an owned template |
+| `GET` | `/api/export?format=json\|csv` | Export the signed-in user's tasks |
+| `POST` | `/api/import` | Import owned tasks from JSON or CSV |
 
 `GET /api/tasks` accepts `search`, `title`, `description`, `category`,
-`priority`, `status` (`all`, `active`, `completed`), `due_from`, `due_to`, and
-`shared_user` query parameters. Task creation and update use JSON. Attachment
-uploads use `multipart/form-data` with a `file` field.
+`tag`, `priority`, `status` (`all`, `active`, `completed`), `due_from`,
+`due_to`, `shared_user`, `page`, and `per_page` query parameters. Pagination
+defaults to page 1 with 50 results and permits at most 100. Task creation and
+update use JSON. Attachment uploads use `multipart/form-data` with a `file`
+field. JSON imports use `{"tasks": [...]}`; CSV imports use a `text/csv`
+request body or an uploaded `.csv` file.
 
 ## Tests and checks
 
@@ -167,10 +194,10 @@ and Docker build/smoke checks on pushes and pull requests to `main`.
 Build and run with persistent SQLite data and attachments:
 
 ```bash
-docker build -t kraken .
+docker build -t karken:1.2 .
 docker run --rm -p 5000:5000 \
   -e SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
-  -v kraken-data:/app/instance kraken
+  -v karken-data:/app/instance karken:1.2
 ```
 
 Production containers require `SECRET_KEY`; pass production secrets through

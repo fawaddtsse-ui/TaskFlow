@@ -1,5 +1,8 @@
 import calendar
+import csv
+import hashlib
 import io
+import json
 import os
 import re
 import secrets
@@ -9,6 +12,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import urlencode
 
 from email_validator import EmailNotValidError, validate_email
 from flask import (
@@ -29,23 +33,39 @@ from flask_login import (
     logout_user,
 )
 from flask_wtf.csrf import CSRFError, generate_csrf
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 
 from extensions import csrf, db, login_manager, migrate
-from models import Attachment, Notification, Task, TaskShare, User, utcnow
+from models import (
+    ActivityLog,
+    Attachment,
+    Notification,
+    QueryCache,
+    StatsCache,
+    Subtask,
+    Task,
+    TaskShare,
+    TaskTag,
+    TaskTemplate,
+    User,
+    utcnow,
+)
 from storage import attachment_storage
 
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
-APP_NAME = "Kraken"
-APP_VERSION = "1.1"
+APP_NAME = "Karken"
+APP_VERSION = "1.2"
 VALID_PRIORITIES = {"low", "medium", "high"}
 VALID_RECURRENCES = {"daily", "weekly", "monthly"}
+MAX_PAGE_SIZE = 100
+DEFAULT_PAGE_SIZE = 50
+READ_CACHE_TTL = timedelta(seconds=15)
 TASK_FIELDS = {
     "title",
     "description",
@@ -54,6 +74,7 @@ TASK_FIELDS = {
     "due_date",
     "completed",
     "recurrence",
+    "tags",
 }
 MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024
 ALLOWED_FILE_TYPES = {
@@ -128,6 +149,7 @@ def _task_permission(task):
 
 def _task_json(task):
     permission = _task_permission(task)
+    subtasks = task.subtasks
     return {
         "id": task.id,
         "title": task.title,
@@ -137,6 +159,9 @@ def _task_json(task):
         "due_date": task.due_date.isoformat() if task.due_date else None,
         "completed": bool(task.completed),
         "recurrence": task.recurrence,
+        "tags": [tag.name for tag in task.tags],
+        "subtask_count": len(subtasks),
+        "completed_subtask_count": sum(subtask.completed for subtask in subtasks),
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
         "owner": task.owner.username if task.owner else "Migrated tasks",
@@ -224,6 +249,24 @@ def _validate_task(payload, current=None):
     ):
         raise ValueError("Recurrence must be daily, weekly, monthly, or null.")
     values["recurrence"] = recurrence
+
+    tags = payload.get(
+        "tags",
+        [tag.name for tag in current.tags] if current is not None else [],
+    )
+    if not isinstance(tags, list) or len(tags) > 20:
+        raise ValueError("Tags must be a list containing at most 20 items.")
+    normalized_tags = []
+    seen_tags = set()
+    for tag in tags:
+        if not isinstance(tag, str) or not tag.strip() or len(tag.strip()) > 40:
+            raise ValueError("Each tag must be a non-empty string of 40 characters or fewer.")
+        tag = tag.strip()
+        normalized = tag.casefold()
+        if normalized not in seen_tags:
+            normalized_tags.append(tag)
+            seen_tags.add(normalized)
+    values["tags"] = normalized_tags
     return values
 
 
@@ -248,8 +291,20 @@ def _visible_tasks_query():
     )
 
 
+def _task_load_options():
+    return (
+        selectinload(Task.owner),
+        selectinload(Task.shares).selectinload(TaskShare.user),
+        selectinload(Task.attachments).selectinload(Attachment.uploaded_by),
+        selectinload(Task.tags),
+        selectinload(Task.subtasks),
+    )
+
+
 def _get_accessible_task(task_id):
-    task = db.session.get(Task, task_id)
+    task = db.session.scalar(
+        select(Task).options(*_task_load_options()).where(Task.id == task_id)
+    )
     if task is None:
         return None, None, _error("Task not found.", 404)
     permission = _task_permission(task)
@@ -258,9 +313,78 @@ def _get_accessible_task(task_id):
     return task, permission, None
 
 
+def _apply_task_tags(task, names):
+    task.tags = [TaskTag(name=name) for name in names]
+
+
+def _record_activity(task, action, details=""):
+    db.session.add(
+        ActivityLog(
+            task_id=task.id,
+            task_title=task.title,
+            actor_id=current_user.id if current_user.is_authenticated else None,
+            actor_username=current_user.username if current_user.is_authenticated else None,
+            action=action,
+            details=details[:500],
+        )
+    )
+
+
+def _invalidate_read_caches():
+    db.session.execute(delete(QueryCache))
+    db.session.execute(delete(StatsCache))
+
+
+def _task_query_cache_key():
+    query = urlencode(sorted(request.args.items()))
+    digest = hashlib.sha256(f"{current_user.id}:{query}".encode()).hexdigest()
+    return digest
+
+
+def _cached_stats():
+    cached = db.session.scalar(
+        select(StatsCache).where(
+            StatsCache.user_id == current_user.id,
+            StatsCache.expires_at > utcnow(),
+        )
+    )
+    return cached.payload if cached is not None else None
+
+
+def _cache_is_fresh(cache_entry):
+    if cache_entry is None:
+        return False
+    expires_at = cache_entry.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at > utcnow()
+
+
+def _parse_positive_int(value, name, maximum=None):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} must be a positive integer.") from error
+    if parsed < 1 or (maximum is not None and parsed > maximum):
+        if maximum is not None:
+            raise ValueError(f"{name} must be between 1 and {maximum}.")
+        raise ValueError(f"{name} must be a positive integer.")
+    return parsed
+
+
+def _subtask_json(subtask):
+    return {
+        "id": subtask.id,
+        "task_id": subtask.task_id,
+        "title": subtask.title,
+        "completed": bool(subtask.completed),
+        "position": subtask.position,
+    }
+
+
 def _safe_next_task(task):
     next_date = _next_due_date(task.due_date, task.recurrence)
-    return Task(
+    next_task = Task(
         owner_id=task.owner_id,
         title=task.title,
         description=task.description,
@@ -270,6 +394,8 @@ def _safe_next_task(task):
         recurrence=task.recurrence,
         recurrence_source_id=task.id,
     )
+    next_task.tags = [TaskTag(name=tag.name) for tag in task.tags]
+    return next_task
 
 
 def _like_pattern(value):
@@ -326,6 +452,7 @@ def _run_due_reminders():
     today = datetime.now(timezone.utc).date()
     tasks = db.session.scalars(
         select(Task)
+        .options(selectinload(Task.owner))
         .options(selectinload(Task.shares).selectinload(TaskShare.user))
         .where(
             Task.completed.is_(False),
@@ -334,29 +461,44 @@ def _run_due_reminders():
             Task.due_date <= today,
         )
     ).all()
-    notifications_to_email = []
-    created_count = 0
-
+    recipients_by_key = {}
     for task in tasks:
         recipients = {task.owner.id: task.owner}
         recipients.update({share.user.id: share.user for share in task.shares})
         for recipient in recipients.values():
-            dedupe_key = f"due:{task.id}:{task.due_date.isoformat()}:{recipient.id}"
-            notification = db.session.scalar(
-                select(Notification).where(Notification.dedupe_key == dedupe_key)
+            key = f"due:{task.id}:{task.due_date.isoformat()}:{recipient.id}"
+            recipients_by_key[key] = (task, recipient)
+
+    existing = {}
+    dedupe_keys = list(recipients_by_key)
+    for start in range(0, len(dedupe_keys), 500):
+        existing.update(
+            {
+                notification.dedupe_key: notification
+                for notification in db.session.scalars(
+                    select(Notification).where(
+                        Notification.dedupe_key.in_(dedupe_keys[start : start + 500])
+                    )
+                ).all()
+            }
+        )
+    notifications_to_email = []
+    created_count = 0
+
+    for dedupe_key, (task, recipient) in recipients_by_key.items():
+        notification = existing.get(dedupe_key)
+        if notification is None:
+            notification = Notification(
+                user_id=recipient.id,
+                task_id=task.id,
+                dedupe_key=dedupe_key,
+                title="Task due",
+                message=f'"{task.title}" is due {task.due_date.isoformat()}.',
             )
-            if notification is None:
-                notification = Notification(
-                    user_id=recipient.id,
-                    task_id=task.id,
-                    dedupe_key=dedupe_key,
-                    title="Task due",
-                    message=f'"{task.title}" is due {task.due_date.isoformat()}.',
-                )
-                db.session.add(notification)
-                created_count += 1
-            if notification.email_sent_at is None:
-                notifications_to_email.append((notification, recipient.email))
+            db.session.add(notification)
+            created_count += 1
+        if notification.email_sent_at is None:
+            notifications_to_email.append((notification, recipient.email))
 
     db.session.commit()
     if current_app.config.get("SMTP_HOST"):
@@ -390,9 +532,12 @@ def create_app(test_config=None):
         UPLOAD_FOLDER=os.environ.get(
             "UPLOAD_FOLDER", str(BASE_DIR / "instance" / "uploads")
         ),
-        KRAKEN_STORAGE_BACKEND=os.environ.get(
-            "KRAKEN_STORAGE_BACKEND",
-            os.environ.get("TASKFLOW_STORAGE_BACKEND", "local"),
+        KARKEN_STORAGE_BACKEND=os.environ.get(
+            "KARKEN_STORAGE_BACKEND",
+            os.environ.get(
+                "KRAKEN_STORAGE_BACKEND",
+                os.environ.get("TASKFLOW_STORAGE_BACKEND", "local"),
+            ),
         ).lower(),
         S3_BUCKET=os.environ.get("S3_BUCKET"),
         S3_ENDPOINT_URL=os.environ.get("S3_ENDPOINT_URL"),
@@ -400,8 +545,14 @@ def create_app(test_config=None):
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=(
-            os.environ.get("KRAKEN_COOKIE_SECURE",
-                           os.environ.get("TASKFLOW_COOKIE_SECURE", "")).lower() == "true"
+            os.environ.get(
+                "KARKEN_COOKIE_SECURE",
+                os.environ.get(
+                    "KRAKEN_COOKIE_SECURE",
+                    os.environ.get("TASKFLOW_COOKIE_SECURE", ""),
+                ),
+            ).lower()
+            == "true"
             or app_env == "production"
         ),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
@@ -421,10 +572,10 @@ def create_app(test_config=None):
     if legacy_database is not None and "SQLALCHEMY_DATABASE_URI" not in provided_config:
         app.config["SQLALCHEMY_DATABASE_URI"] = _database_uri(legacy_database)
 
-    if app.config["KRAKEN_STORAGE_BACKEND"] not in {"local", "s3"}:
-        raise RuntimeError("KRAKEN_STORAGE_BACKEND must be local or s3.")
+    if app.config["KARKEN_STORAGE_BACKEND"] not in {"local", "s3"}:
+        raise RuntimeError("KARKEN_STORAGE_BACKEND must be local or s3.")
     if (
-        app.config["KRAKEN_STORAGE_BACKEND"] == "s3"
+        app.config["KARKEN_STORAGE_BACKEND"] == "s3"
         and not app.config.get("S3_BUCKET")
     ):
         raise RuntimeError("S3_BUCKET is required when S3 storage is enabled.")
@@ -469,15 +620,15 @@ def create_app(test_config=None):
         return _error(error.description or "CSRF validation failed.", 400)
 
     @app.errorhandler(404)
-    def not_found(_error):
+    def not_found(not_found_error):
         if request.path.startswith("/api/"):
-            return _error("Resource not found.", 404)
+            return _error("Resource not found.", not_found_error.code)
         return "Not found", 404
 
     @app.errorhandler(405)
-    def method_not_allowed(_error):
+    def method_not_allowed(method_error):
         if request.path.startswith("/api/"):
-            return _error("Method not allowed.", 405)
+            return _error("Method not allowed.", method_error.code)
         return "Method not allowed", 405
 
     @app.errorhandler(413)
@@ -587,15 +738,30 @@ def create_app(test_config=None):
     @app.get("/api/tasks")
     @login_required
     def list_tasks():
+        try:
+            page = _parse_positive_int(
+                request.args.get("page", "1"), "page", maximum=1_000_000
+            )
+            per_page = _parse_positive_int(
+                request.args.get("per_page", str(DEFAULT_PAGE_SIZE)),
+                "per_page",
+                maximum=MAX_PAGE_SIZE,
+            )
+        except ValueError as error:
+            return _error(str(error))
+        cache_key = _task_query_cache_key()
+        cache_entry = db.session.get(QueryCache, cache_key)
+        if _cache_is_fresh(cache_entry):
+            return jsonify(cache_entry.payload)
+
         query = _visible_tasks_query().options(
-            selectinload(Task.owner),
-            selectinload(Task.shares),
-            selectinload(Task.attachments),
+            *_task_load_options(),
         )
         search = request.args.get("search", "").strip()
         title = request.args.get("title", "").strip()
         description = request.args.get("description", "").strip()
         category = request.args.get("category", "").strip()
+        tag = request.args.get("tag", "").strip()
         priority = request.args.get("priority", "").strip().lower()
         status = request.args.get("status", "all").strip().lower()
         shared_user = request.args.get("shared_user", "").strip()
@@ -603,6 +769,8 @@ def create_app(test_config=None):
             return _error("Search filters must be 200 characters or fewer.")
         if len(category) > 80:
             return _error("Category must be 80 characters or fewer.")
+        if len(tag) > 40:
+            return _error("Tag must be 40 characters or fewer.")
         if status not in {"all", "active", "completed"}:
             return _error("Status must be all, active, or completed.")
         if priority and priority not in VALID_PRIORITIES:
@@ -628,6 +796,10 @@ def create_app(test_config=None):
             )
         if category:
             query = query.where(func.lower(Task.category) == category.lower())
+        if tag:
+            query = query.where(
+                Task.tags.any(func.lower(TaskTag.name) == tag.casefold())
+            )
         if priority:
             query = query.where(Task.priority == priority)
         if status == "active":
@@ -651,15 +823,54 @@ def create_app(test_config=None):
                     )
                 ),
             )
+        total = db.session.scalar(
+            select(func.count()).select_from(query.order_by(None).subquery())
+        ) or 0
         tasks = db.session.scalars(
             query.order_by(
                 Task.completed.asc(),
                 Task.due_date.is_(None),
                 Task.due_date.asc(),
                 Task.created_at.desc(),
+                Task.id.desc(),
             )
+            .offset((page - 1) * per_page)
+            .limit(per_page)
         ).all()
-        return jsonify(tasks=[_task_json(task) for task in tasks])
+        page_count = (total + per_page - 1) // per_page
+        payload = {
+            "tasks": [_task_json(task) for task in tasks],
+            "pagination": {
+                "page": page,
+                "per_page": per_page,
+                "total": int(total),
+                "pages": page_count,
+                "has_next": page < page_count,
+                "has_previous": page > 1 and page_count > 0,
+            },
+        }
+        db.session.execute(
+            delete(QueryCache).where(
+                QueryCache.expires_at <= utcnow(),
+                QueryCache.key != cache_key,
+            )
+        )
+        if cache_entry is None:
+            cache_entry = QueryCache(
+                key=cache_key,
+                user_id=current_user.id,
+                payload=payload,
+                expires_at=utcnow() + READ_CACHE_TTL,
+            )
+            db.session.add(cache_entry)
+        else:
+            cache_entry.payload = payload
+            cache_entry.expires_at = utcnow() + READ_CACHE_TTL
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+        return jsonify(payload)
 
     @app.get("/api/tasks/<int:task_id>")
     @login_required
@@ -676,8 +887,13 @@ def create_app(test_config=None):
             values = _validate_task(_read_json())
         except ValueError as error:
             return _error(str(error))
+        tags = values.pop("tags")
         task = Task(owner_id=current_user.id, **values)
+        _apply_task_tags(task, tags)
         db.session.add(task)
+        db.session.flush()
+        _record_activity(task, "created", "Task created.")
+        _invalidate_read_caches()
         db.session.commit()
         return jsonify(task=_task_json(task)), 201
 
@@ -706,6 +922,7 @@ def create_app(test_config=None):
                 for title, description, priority, category in samples
             ]
         )
+        _invalidate_read_caches()
         db.session.commit()
         return jsonify(created=len(samples), message="Sample tasks added.")
 
@@ -723,14 +940,29 @@ def create_app(test_config=None):
             return _error(str(error))
 
         was_completed = task.completed
+        tags = values.pop("tags")
+        changed_fields = sorted(
+            name for name, value in values.items() if getattr(task, name) != value
+        )
+        if tags != [tag.name for tag in task.tags]:
+            changed_fields.append("tags")
         for name, value in values.items():
             setattr(task, name, value)
+        if "tags" in changed_fields:
+            _apply_task_tags(task, tags)
         if not was_completed and task.completed and task.recurrence:
             existing_next = db.session.scalar(
                 select(Task.id).where(Task.recurrence_source_id == task.id)
             )
             if existing_next is None:
                 db.session.add(_safe_next_task(task))
+        if changed_fields:
+            _record_activity(
+                task,
+                "completed" if not was_completed and task.completed else "updated",
+                f"Updated fields: {', '.join(changed_fields)}.",
+            )
+        _invalidate_read_caches()
         db.session.commit()
         return jsonify(task=_task_json(task))
 
@@ -744,9 +976,361 @@ def create_app(test_config=None):
             return _error("Only the task owner can delete a task.", 403)
         for attachment in task.attachments:
             attachment_storage.delete(attachment.storage_key)
+        _record_activity(task, "deleted", "Task deleted.")
+        _invalidate_read_caches()
         db.session.delete(task)
         db.session.commit()
         return jsonify(message="Task deleted.")
+
+    @app.route("/api/tasks/<int:task_id>/subtasks", methods=["GET", "POST"])
+    @login_required
+    def task_subtasks(task_id):
+        task, permission, error = _get_accessible_task(task_id)
+        if error:
+            return error
+        if request.method == "GET":
+            return jsonify(subtasks=[_subtask_json(item) for item in task.subtasks])
+        if permission == "viewer":
+            return _error("Editor permission is required.", 403)
+        try:
+            payload = _read_json()
+        except ValueError as error:
+            return _error(str(error))
+        title = payload.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 200:
+            return _error("Subtask title is required and must be 200 characters or fewer.")
+        if len(task.subtasks) >= 100:
+            return _error("A task may contain at most 100 checklist items.")
+        subtask = Subtask(
+            task_id=task.id,
+            title=title.strip(),
+            position=len(task.subtasks),
+        )
+        db.session.add(subtask)
+        _record_activity(task, "subtask_created", f"Added checklist item: {subtask.title}")
+        _invalidate_read_caches()
+        db.session.commit()
+        return jsonify(subtask=_subtask_json(subtask)), 201
+
+    @app.route("/api/subtasks/<int:subtask_id>", methods=["PATCH", "DELETE"])
+    @login_required
+    def update_subtask(subtask_id):
+        subtask = db.session.get(Subtask, subtask_id)
+        if subtask is None:
+            return _error("Subtask not found.", 404)
+        task, permission, error = _get_accessible_task(subtask.task_id)
+        if error:
+            return _error("Subtask not found.", 404)
+        if permission == "viewer":
+            return _error("Editor permission is required.", 403)
+        if request.method == "DELETE":
+            _record_activity(task, "subtask_deleted", f"Removed checklist item: {subtask.title}")
+            db.session.delete(subtask)
+        else:
+            try:
+                payload = _read_json()
+            except ValueError as error:
+                return _error(str(error))
+            if set(payload) - {"title", "completed"} or not payload:
+                return _error("Provide a subtask title or completed state.")
+            if "title" in payload:
+                title = payload["title"]
+                if not isinstance(title, str) or not title.strip() or len(title.strip()) > 200:
+                    return _error("Subtask title is required and must be 200 characters or fewer.")
+                subtask.title = title.strip()
+            if "completed" in payload:
+                if not isinstance(payload["completed"], bool):
+                    return _error("Completed must be a boolean.")
+                subtask.completed = payload["completed"]
+            _record_activity(task, "subtask_updated", f"Updated checklist item: {subtask.title}")
+        _invalidate_read_caches()
+        db.session.commit()
+        if request.method == "DELETE":
+            return jsonify(message="Subtask deleted.")
+        return jsonify(subtask=_subtask_json(subtask))
+
+    @app.get("/api/tasks/<int:task_id>/activity")
+    @login_required
+    def task_activity(task_id):
+        _task, _permission, error = _get_accessible_task(task_id)
+        if error:
+            return error
+        activity = db.session.scalars(
+            select(ActivityLog)
+            .where(ActivityLog.task_id == task_id)
+            .order_by(ActivityLog.created_at.desc(), ActivityLog.id.desc())
+            .limit(100)
+        ).all()
+        return jsonify(
+            activity=[
+                {
+                    "id": item.id,
+                    "task_title": item.task_title,
+                    "actor": item.actor_username or "Former user",
+                    "action": item.action,
+                    "details": item.details,
+                    "created_at": item.created_at.isoformat(),
+                }
+                for item in activity
+            ]
+        )
+
+    @app.route("/api/templates", methods=["GET", "POST"])
+    @login_required
+    def task_templates():
+        if request.method == "GET":
+            templates = db.session.scalars(
+                select(TaskTemplate)
+                .where(TaskTemplate.owner_id == current_user.id)
+                .order_by(TaskTemplate.name)
+            ).all()
+            return jsonify(
+                templates=[
+                    {
+                        "id": item.id,
+                        "name": item.name,
+                        "title": item.title,
+                        "description": item.description,
+                        "priority": item.priority,
+                        "category": item.category,
+                        "recurrence": item.recurrence,
+                    }
+                    for item in templates
+                ]
+            )
+        try:
+            payload = _read_json()
+        except ValueError as error:
+            return _error(str(error))
+        if set(payload) - {"name", "title", "description", "priority", "category", "recurrence"}:
+            return _error("Template contains an unsupported field.")
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+            return _error("Template name is required and must be 80 characters or fewer.")
+        task_payload = {key: value for key, value in payload.items() if key != "name"}
+        try:
+            values = _validate_task(task_payload)
+        except ValueError as error:
+            return _error(str(error))
+        template = TaskTemplate(
+            owner_id=current_user.id,
+            name=name.strip(),
+            title=values["title"],
+            description=values["description"],
+            priority=values["priority"],
+            category=values["category"],
+            recurrence=values["recurrence"],
+        )
+        db.session.add(template)
+        db.session.commit()
+        return jsonify(template={"id": template.id, "name": template.name}), 201
+
+    @app.get("/api/templates/<int:template_id>")
+    @login_required
+    def get_task_template(template_id):
+        template = db.session.scalar(
+            select(TaskTemplate).where(
+                TaskTemplate.id == template_id,
+                TaskTemplate.owner_id == current_user.id,
+            )
+        )
+        if template is None:
+            return _error("Template not found.", 404)
+        return jsonify(
+            template={
+                "id": template.id,
+                "name": template.name,
+                "title": template.title,
+                "description": template.description,
+                "priority": template.priority,
+                "category": template.category,
+                "recurrence": template.recurrence,
+            }
+        )
+
+    @app.post("/api/templates/<int:template_id>/apply")
+    @login_required
+    def apply_task_template(template_id):
+        template = db.session.scalar(
+            select(TaskTemplate).where(
+                TaskTemplate.id == template_id,
+                TaskTemplate.owner_id == current_user.id,
+            )
+        )
+        if template is None:
+            return _error("Template not found.", 404)
+        task = Task(
+            owner_id=current_user.id,
+            title=template.title,
+            description=template.description,
+            priority=template.priority,
+            category=template.category,
+            recurrence=template.recurrence,
+        )
+        db.session.add(task)
+        db.session.flush()
+        _record_activity(task, "created", f"Created from template: {template.name}")
+        _invalidate_read_caches()
+        db.session.commit()
+        task = db.session.scalar(
+            select(Task).options(*_task_load_options()).where(Task.id == task.id)
+        )
+        return jsonify(task=_task_json(task)), 201
+
+    @app.delete("/api/templates/<int:template_id>")
+    @login_required
+    def delete_task_template(template_id):
+        template = db.session.scalar(
+            select(TaskTemplate).where(
+                TaskTemplate.id == template_id,
+                TaskTemplate.owner_id == current_user.id,
+            )
+        )
+        if template is None:
+            return _error("Template not found.", 404)
+        db.session.delete(template)
+        db.session.commit()
+        return jsonify(message="Template deleted.")
+
+    @app.get("/api/export")
+    @login_required
+    def export_tasks():
+        export_format = request.args.get("format", "json").lower()
+        if export_format not in {"json", "csv"}:
+            return _error("Export format must be json or csv.")
+        tasks = db.session.scalars(
+            select(Task)
+            .options(*_task_load_options())
+            .where(Task.owner_id == current_user.id)
+            .order_by(Task.id)
+        ).all()
+        records = []
+        for task in tasks:
+            records.append(
+                {
+                    "title": task.title,
+                    "description": task.description,
+                    "priority": task.priority,
+                    "category": task.category,
+                    "due_date": task.due_date.isoformat() if task.due_date else "",
+                    "completed": bool(task.completed),
+                    "recurrence": task.recurrence or "",
+                    "tags": [tag.name for tag in task.tags],
+                    "subtasks": [
+                        {"title": item.title, "completed": bool(item.completed)}
+                        for item in task.subtasks
+                    ],
+                }
+            )
+        if export_format == "json":
+            data = json.dumps({"tasks": records}, ensure_ascii=False, indent=2)
+            return send_file(
+                io.BytesIO(data.encode()),
+                mimetype="application/json",
+                as_attachment=True,
+                download_name="karken-tasks.json",
+            )
+        output = io.StringIO(newline="")
+        fields = [
+            "title", "description", "priority", "category", "due_date",
+            "completed", "recurrence", "tags", "subtasks",
+        ]
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        for record in records:
+            row = {key: value for key, value in record.items() if key in fields}
+            row["tags"] = "|".join(record["tags"])
+            row["subtasks"] = json.dumps(record["subtasks"], ensure_ascii=False)
+            for key, value in row.items():
+                if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                    row[key] = "'" + value
+            writer.writerow(row)
+        return send_file(
+            io.BytesIO(output.getvalue().encode()),
+            mimetype="text/csv",
+            as_attachment=True,
+            download_name="karken-tasks.csv",
+        )
+
+    @app.post("/api/import")
+    @login_required
+    def import_tasks():
+        try:
+            if request.is_json:
+                payload = _read_json()
+                records = payload.get("tasks")
+                if not isinstance(records, list):
+                    raise ValueError("JSON import must contain a tasks list.")
+            elif request.mimetype == "text/csv":
+                records = list(csv.DictReader(io.StringIO(request.get_data(as_text=True))))
+            elif "file" in request.files:
+                uploaded = request.files["file"]
+                if Path(uploaded.filename or "").suffix.lower() == ".json":
+                    payload = json.load(uploaded.stream)
+                    records = payload.get("tasks") if isinstance(payload, dict) else None
+                    if not isinstance(records, list):
+                        raise ValueError("JSON import must contain a tasks list.")
+                else:
+                    records = list(
+                        csv.DictReader(io.StringIO(uploaded.stream.read().decode("utf-8-sig")))
+                    )
+            else:
+                raise ValueError("Provide a JSON body or a CSV/JSON file.")
+            if not records or len(records) > 500:
+                raise ValueError("Import must contain between 1 and 500 tasks.")
+            parsed_records = []
+            for record in records:
+                if not isinstance(record, dict):
+                    raise ValueError("Each imported task must be an object.")
+                if any(not isinstance(key, str) for key in record):
+                    raise ValueError("CSV rows must use named columns.")
+                task_payload = dict(record)
+                raw_subtasks = task_payload.pop("subtasks", [])
+                if isinstance(task_payload.get("tags"), str):
+                    task_payload["tags"] = [
+                        tag.strip() for tag in task_payload["tags"].split("|") if tag.strip()
+                    ]
+                if isinstance(task_payload.get("completed"), str):
+                    completed = task_payload["completed"].strip().lower()
+                    if completed not in {"true", "false", "1", "0"}:
+                        raise ValueError("CSV completed values must be true or false.")
+                    task_payload["completed"] = completed in {"true", "1"}
+                if isinstance(raw_subtasks, str):
+                    raw_subtasks = json.loads(raw_subtasks) if raw_subtasks else []
+                if not isinstance(raw_subtasks, list) or len(raw_subtasks) > 100:
+                    raise ValueError("Each task may contain at most 100 subtasks.")
+                values = _validate_task(task_payload)
+                parsed_subtasks = []
+                for item in raw_subtasks:
+                    if not isinstance(item, dict):
+                        raise ValueError("Each imported subtask must be an object.")
+                    title = item.get("title")
+                    completed = item.get("completed", False)
+                    if (
+                        not isinstance(title, str)
+                        or not title.strip()
+                        or len(title.strip()) > 200
+                        or not isinstance(completed, bool)
+                    ):
+                        raise ValueError("Imported subtasks require a title and boolean completed state.")
+                    parsed_subtasks.append((title.strip(), completed))
+                parsed_records.append((values, parsed_subtasks))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError, csv.Error) as error:
+            return _error(str(error))
+        for values, subtasks in parsed_records:
+            tags = values.pop("tags")
+            task = Task(owner_id=current_user.id, **values)
+            _apply_task_tags(task, tags)
+            db.session.add(task)
+            db.session.flush()
+            task.subtasks.extend(
+                Subtask(title=title, completed=completed, position=index)
+                for index, (title, completed) in enumerate(subtasks)
+            )
+            _record_activity(task, "created", "Task imported.")
+        _invalidate_read_caches()
+        db.session.commit()
+        return jsonify(imported=len(parsed_records)), 201
 
     @app.get("/api/tasks/<int:task_id>/shares")
     @login_required
@@ -817,6 +1401,8 @@ def create_app(test_config=None):
             db.session.add(share)
         else:
             share.permission = share_permission
+        _record_activity(task, "shared", f"Shared with {user.username} as {share_permission}.")
+        _invalidate_read_caches()
         db.session.commit()
         return jsonify(
             share={
@@ -842,7 +1428,9 @@ def create_app(test_config=None):
         )
         if share is None:
             return _error("Share not found.", 404)
+        _record_activity(task, "share_revoked", f"Removed access for {share.user.username}.")
         db.session.delete(share)
+        _invalidate_read_caches()
         db.session.commit()
         return jsonify(message="Access removed.")
 
@@ -901,6 +1489,8 @@ def create_app(test_config=None):
             size=len(content),
         )
         db.session.add(attachment)
+        _record_activity(task, "attachment_added", f"Added attachment: {safe_name}")
+        _invalidate_read_caches()
         try:
             db.session.commit()
         except SQLAlchemyError:
@@ -942,13 +1532,16 @@ def create_app(test_config=None):
         attachment = db.session.get(Attachment, attachment_id)
         if attachment is None:
             return _error("Attachment not found.", 404)
-        _task, permission, error = _get_accessible_task(attachment.task_id)
+        task, permission, error = _get_accessible_task(attachment.task_id)
         if error:
             return _error("Attachment not found.", 404)
         if permission == "viewer":
             return _error("Editor permission is required to delete attachments.", 403)
+        _record_activity(task, "attachment_deleted",
+                         f"Removed attachment: {attachment.original_filename}")
         attachment_storage.delete(attachment.storage_key)
         db.session.delete(attachment)
+        _invalidate_read_caches()
         db.session.commit()
         return jsonify(message="Attachment deleted.")
 
@@ -998,20 +1591,32 @@ def create_app(test_config=None):
     @app.get("/api/stats")
     @login_required
     def task_stats():
+        cached = _cached_stats()
+        if cached is not None:
+            return jsonify(cached)
         visible = _visible_tasks_query().subquery()
-        total = db.session.scalar(select(func.count()).select_from(visible)) or 0
-        completed = db.session.scalar(
-            select(func.count()).select_from(visible).where(visible.c.completed.is_(True))
-        ) or 0
-        overdue = db.session.scalar(
-            select(func.count())
-            .select_from(visible)
-            .where(
-                visible.c.completed.is_(False),
-                visible.c.due_date.is_not(None),
-                visible.c.due_date < date.today(),
-            )
-        ) or 0
+        totals = db.session.execute(
+            select(
+                func.count().label("total"),
+                func.sum(case((visible.c.completed.is_(True), 1), else_=0)).label(
+                    "completed"
+                ),
+                func.sum(
+                    case(
+                        (
+                            visible.c.completed.is_(False)
+                            & visible.c.due_date.is_not(None)
+                            & (visible.c.due_date < date.today()),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ).label("overdue"),
+            ).select_from(visible)
+        ).one()
+        total = int(totals.total or 0)
+        completed = int(totals.completed or 0)
+        overdue = int(totals.overdue or 0)
         priority_counts = dict(
             db.session.execute(
                 select(visible.c.priority, func.count())
@@ -1027,15 +1632,26 @@ def create_app(test_config=None):
             priority: int(priority_counts.get(priority, 0))
             for priority in ("high", "medium", "low")
         }
-        return jsonify(
-            total=int(total),
-            completed=int(completed),
-            active=int(total - completed),
-            overdue=int(overdue),
-            completion_rate=round(completed * 100 / total, 1) if total else 0.0,
-            by_priority=by_priority,
-            categories=categories,
-        )
+        payload = {
+            "total": total,
+            "completed": completed,
+            "active": total - completed,
+            "overdue": overdue,
+            "completion_rate": round(completed * 100 / total, 1) if total else 0.0,
+            "by_priority": by_priority,
+            "categories": categories,
+        }
+        cached = db.session.get(StatsCache, current_user.id)
+        if cached is None:
+            cached = StatsCache(user_id=current_user.id, payload=payload)
+            db.session.add(cached)
+        cached.payload = payload
+        cached.expires_at = utcnow() + READ_CACHE_TTL
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+        return jsonify(payload)
 
     @app.cli.command("send-reminders")
     def send_reminders_command():

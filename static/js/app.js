@@ -12,18 +12,23 @@ const categoryFilter = document.querySelector("#category-filter");
 const priorityFilter = document.querySelector("#priority-filter");
 const titleFilter = document.querySelector("#title-filter");
 const descriptionFilter = document.querySelector("#description-filter");
+const tagFilter = document.querySelector("#tag-filter");
 const dueFromFilter = document.querySelector("#due-from-filter");
 const dueToFilter = document.querySelector("#due-to-filter");
 const sharedUserFilter = document.querySelector("#shared-user-filter");
 const attachmentInput = document.querySelector("#attachment-input");
 const shareDialog = document.querySelector("#share-dialog");
+const importInput = document.querySelector("#import-input");
+const templateSelect = document.querySelector("#template-select");
+const historyPanel = document.querySelector("#history-dialog");
 
 let editingTaskId = null;
 let selectedShareTask = null;
 let attachmentTaskId = null;
-let searchTimer = null;
 let filterTimer = null;
 let currentTasks = [];
+let currentPage = 1;
+let dashboardRequestId = 0;
 
 function setCsrfToken(token) {
   if (token) csrfMeta.content = token;
@@ -205,6 +210,15 @@ function renderTask(task) {
   if (task.recurrence) {
     appendText(metadata, "span", "badge recurrence-badge", `Repeats ${task.recurrence}`);
   }
+  task.tags.forEach((tag) => appendText(metadata, "span", "badge tag-badge", `#${tag}`));
+  if (task.subtask_count) {
+    appendText(
+      metadata,
+      "span",
+      "badge",
+      `Checklist ${task.completed_subtask_count}/${task.subtask_count}`,
+    );
+  }
   if (task.due_date) {
     appendText(
       metadata,
@@ -219,12 +233,18 @@ function renderTask(task) {
   attachmentPanel.className = "attachment-list";
   attachmentPanel.hidden = true;
   main.append(attachmentPanel);
+  const checklistPanel = document.createElement("div");
+  checklistPanel.className = "checklist-panel";
+  checklistPanel.hidden = true;
+  main.append(checklistPanel);
   card.append(main);
 
   const actions = document.createElement("div");
   actions.className = "task-actions";
   if (task.can_edit) actions.append(createAction("Edit", "edit"));
   actions.append(createAction(`Files (${task.attachment_count})`, "attachments"));
+  actions.append(createAction("Checklist", "checklist"));
+  actions.append(createAction("History", "history"));
   if (task.can_edit) actions.append(createAction("Add file", "add-attachment"));
   if (task.can_share) actions.append(createAction("Share", "share"));
   if (task.can_delete) actions.append(createAction("Delete", "delete", "task-action delete"));
@@ -232,11 +252,15 @@ function renderTask(task) {
   return card;
 }
 
-function renderTasks(tasks) {
+function renderTasks(tasks, pagination) {
   currentTasks = tasks;
   taskList.replaceChildren();
   document.querySelector("#visible-count").textContent =
-    `${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`;
+    `${tasks.length} shown · ${pagination.total} total`;
+  document.querySelector("#page-label").textContent =
+    `Page ${pagination.page} of ${Math.max(pagination.pages, 1)}`;
+  document.querySelector("#previous-page").disabled = !pagination.has_previous;
+  document.querySelector("#next-page").disabled = !pagination.has_next;
   if (tasks.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
@@ -246,6 +270,65 @@ function renderTasks(tasks) {
     return;
   }
   tasks.forEach((task) => taskList.append(renderTask(task)));
+}
+
+async function renderChecklist(task, panel) {
+  try {
+    const result = await apiRequest(`/api/tasks/${task.id}/subtasks`);
+    panel.replaceChildren();
+    if (task.can_edit) panel.append(createAction("Add checklist item", "add-subtask"));
+    const list = document.createElement("ul");
+    list.className = "subtask-list";
+    result.subtasks.forEach((subtask) => {
+      const item = document.createElement("li");
+      const toggle = createAction(
+        `${subtask.completed ? "✓" : "○"} ${subtask.title}`,
+        "toggle-subtask",
+        "subtask-toggle",
+      );
+      toggle.dataset.subtaskId = String(subtask.id);
+      toggle.dataset.completed = String(subtask.completed);
+      toggle.disabled = !task.can_edit;
+      item.append(toggle);
+      if (task.can_edit) {
+        const remove = createAction("Remove", "delete-subtask", "task-action delete");
+        remove.dataset.subtaskId = String(subtask.id);
+        item.append(remove);
+      }
+      list.append(item);
+    });
+    if (result.subtasks.length === 0) {
+      appendText(list, "li", "attachment-empty", "No checklist items yet.");
+    }
+    panel.append(list);
+    panel.hidden = false;
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function showTaskHistory(task) {
+  try {
+    const result = await apiRequest(`/api/tasks/${task.id}/activity`);
+    document.querySelector("#history-heading").textContent = `Activity · ${task.title}`;
+    const list = document.querySelector("#history-list");
+    list.replaceChildren();
+    if (result.activity.length === 0) {
+      appendText(list, "p", "attachment-empty", "No activity recorded yet.");
+    }
+    result.activity.forEach((item) => {
+      const row = document.createElement("article");
+      row.className = "history-item";
+      appendText(row, "strong", "", item.action.replaceAll("_", " "));
+      appendText(row, "p", "", `${item.actor} · ${item.details}`);
+      appendText(row, "time", "", new Date(item.created_at).toLocaleString());
+      list.append(row);
+    });
+    historyPanel.hidden = false;
+    historyPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    showError(error.message);
+  }
 }
 
 function renderStats(stats) {
@@ -293,13 +376,18 @@ function renderStats(stats) {
   }
 }
 
-async function loadDashboard() {
+async function loadDashboard(page = currentPage) {
+  const requestId = ++dashboardRequestId;
+  currentPage = page;
   clearError();
   const params = new URLSearchParams();
+  params.set("page", String(page));
+  params.set("per_page", "50");
   const filters = [
     ["search", searchInput.value.trim()],
     ["title", titleFilter.value.trim()],
     ["description", descriptionFilter.value.trim()],
+    ["tag", tagFilter.value.trim()],
     ["status", statusFilter.value === "all" ? "" : statusFilter.value],
     ["category", categoryFilter.value],
     ["priority", priorityFilter.value],
@@ -316,10 +404,11 @@ async function loadDashboard() {
       apiRequest(`/api/tasks${query ? `?${query}` : ""}`),
       apiRequest("/api/stats"),
     ]);
-    renderTasks(taskResult.tasks);
+    if (requestId !== dashboardRequestId) return;
+    renderTasks(taskResult.tasks, taskResult.pagination);
     renderStats(stats);
   } catch (error) {
-    showError(error.message);
+    if (requestId === dashboardRequestId) showError(error.message);
   }
 }
 
@@ -340,6 +429,7 @@ function startEditing(task) {
   taskForm.elements.category.value = task.category;
   taskForm.elements.due_date.value = task.due_date || "";
   taskForm.elements.recurrence.value = task.recurrence || "";
+  taskForm.elements.tags.value = task.tags.join(", ");
   document.querySelector("#form-heading").textContent = "Edit task";
   document.querySelector("#form-eyebrow").textContent = "MAKE IT YOUR OWN";
   document.querySelector("#save-task").firstChild.textContent = "Save changes ";
@@ -357,6 +447,7 @@ function showSignedOut() {
   dashboard.hidden = true;
   accountActions.hidden = true;
   notificationsPanel.hidden = true;
+  historyPanel.hidden = true;
   document.querySelector("#notifications-toggle").setAttribute("aria-expanded", "false");
 }
 
@@ -368,6 +459,7 @@ function showSignedIn(user) {
   clearAuthError();
   loadDashboard();
   loadNotifications();
+  loadTemplates();
 }
 
 async function loadAuthState() {
@@ -452,6 +544,10 @@ taskForm.addEventListener("submit", async (event) => {
     category: String(formData.get("category") || "").trim(),
     due_date: String(formData.get("due_date") || "") || null,
     recurrence: String(formData.get("recurrence") || "") || null,
+    tags: String(formData.get("tags") || "")
+      .split(",")
+      .map((tag) => tag.trim())
+      .filter(Boolean),
   };
   const isEditing = editingTaskId !== null;
   const url = isEditing ? `/api/tasks/${editingTaskId}` : "/api/tasks";
@@ -462,13 +558,84 @@ taskForm.addEventListener("submit", async (event) => {
       body: JSON.stringify(payload),
     });
     resetForm();
-    await loadDashboard();
+    await loadDashboard(isEditing ? currentPage : 1);
   } catch (error) {
     showError(error.message);
   }
 });
 
 document.querySelector("#cancel-edit").addEventListener("click", resetForm);
+
+async function loadTemplates() {
+  try {
+    const result = await apiRequest("/api/templates");
+    templateSelect.replaceChildren();
+    appendText(templateSelect, "option", "", "Choose a template…").value = "";
+    result.templates.forEach((template) => {
+      const option = document.createElement("option");
+      option.value = String(template.id);
+      option.textContent = template.name;
+      templateSelect.append(option);
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+document.querySelector("#save-template").addEventListener("click", async () => {
+  const name = window.prompt("Name this task template:");
+  if (!name || !name.trim()) return;
+  const data = new FormData(taskForm);
+  try {
+    await postJson("/api/templates", {
+      name: name.trim(),
+      title: String(data.get("title")).trim(),
+      description: String(data.get("description") || "").trim(),
+      priority: String(data.get("priority")),
+      category: String(data.get("category") || "").trim(),
+      recurrence: String(data.get("recurrence") || "") || null,
+    });
+    await loadTemplates();
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
+templateSelect.addEventListener("change", async () => {
+  if (!templateSelect.value) return;
+  try {
+    await apiRequest(`/api/templates/${templateSelect.value}/apply`, { method: "POST" });
+    templateSelect.value = "";
+    await loadDashboard(1);
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
+document.querySelector("#import-trigger").addEventListener("click", () => importInput.click());
+importInput.addEventListener("change", async () => {
+  const file = importInput.files[0];
+  if (!file) return;
+  try {
+    const content = await file.text();
+    const isJson = file.name.toLowerCase().endsWith(".json");
+    await apiRequest("/api/import", {
+      method: "POST",
+      headers: { "Content-Type": isJson ? "application/json" : "text/csv" },
+      body: content,
+    });
+    await loadDashboard(1);
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    importInput.value = "";
+  }
+});
+
+document.querySelector("#previous-page").addEventListener("click", () => {
+  if (currentPage > 1) loadDashboard(currentPage - 1);
+});
+document.querySelector("#next-page").addEventListener("click", () => loadDashboard(currentPage + 1));
 
 async function loadShares(task) {
   const result = await apiRequest(`/api/tasks/${task.id}/shares`);
@@ -559,6 +726,52 @@ taskList.addEventListener("click", async (event) => {
     else panel.hidden = true;
     return;
   }
+  if (button.dataset.action === "checklist") {
+    const panel = card.querySelector(".checklist-panel");
+    if (panel.hidden) await renderChecklist(task, panel);
+    else panel.hidden = true;
+    return;
+  }
+  if (button.dataset.action === "add-subtask") {
+    const title = window.prompt("Checklist item:");
+    if (!title || !title.trim()) return;
+    try {
+      await postJson(`/api/tasks/${task.id}/subtasks`, { title: title.trim() });
+      await renderChecklist(task, card.querySelector(".checklist-panel"));
+      await loadDashboard(currentPage);
+    } catch (error) {
+      showError(error.message);
+    }
+    return;
+  }
+  if (button.dataset.action === "toggle-subtask") {
+    try {
+      await apiRequest(`/api/subtasks/${button.dataset.subtaskId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ completed: button.dataset.completed !== "true" }),
+      });
+      await renderChecklist(task, card.querySelector(".checklist-panel"));
+      await loadDashboard(currentPage);
+    } catch (error) {
+      showError(error.message);
+    }
+    return;
+  }
+  if (button.dataset.action === "delete-subtask") {
+    try {
+      await apiRequest(`/api/subtasks/${button.dataset.subtaskId}`, { method: "DELETE" });
+      await renderChecklist(task, card.querySelector(".checklist-panel"));
+      await loadDashboard(currentPage);
+    } catch (error) {
+      showError(error.message);
+    }
+    return;
+  }
+  if (button.dataset.action === "history") {
+    await showTaskHistory(task);
+    return;
+  }
   if (button.dataset.action === "add-attachment") {
     attachmentTaskId = task.id;
     attachmentInput.click();
@@ -583,7 +796,7 @@ taskList.addEventListener("click", async (event) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ completed: !task.completed }),
       });
-      await loadDashboard();
+      await loadDashboard(currentPage);
     } catch (error) {
       showError(error.message);
     }
@@ -593,7 +806,7 @@ taskList.addEventListener("click", async (event) => {
     if (!window.confirm(`Delete "${task.title}"? This also removes its attachments.`)) return;
     try {
       await apiRequest(`/api/tasks/${taskId}`, { method: "DELETE" });
-      await loadDashboard();
+      await loadDashboard(currentPage);
     } catch (error) {
       showError(error.message);
     }
@@ -681,11 +894,12 @@ const searchFilters = [
   titleFilter,
   descriptionFilter,
   sharedUserFilter,
+  tagFilter,
 ];
 searchFilters.forEach((input) => {
   input.addEventListener("input", () => {
     window.clearTimeout(filterTimer);
-    filterTimer = window.setTimeout(loadDashboard, 250);
+    filterTimer = window.setTimeout(() => loadDashboard(1), 250);
   });
 });
 [
@@ -694,7 +908,31 @@ searchFilters.forEach((input) => {
   priorityFilter,
   dueFromFilter,
   dueToFilter,
-].forEach((filter) => filter.addEventListener("change", loadDashboard));
+].forEach((filter) => filter.addEventListener("change", () => loadDashboard(1)));
+
+document.querySelector("#close-history").addEventListener("click", () => {
+  historyPanel.hidden = true;
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target;
+  const typing = target instanceof HTMLElement
+    && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+  if (event.key === "Escape") {
+    historyPanel.hidden = true;
+    if (shareDialog.open) shareDialog.close();
+    return;
+  }
+  if (typing || authScreen.hidden === false) return;
+  if (event.key === "/") {
+    event.preventDefault();
+    searchInput.focus();
+  } else if (event.key.toLowerCase() === "n") {
+    event.preventDefault();
+    taskForm.elements.title.focus();
+  }
+});
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -707,7 +945,9 @@ function applyTheme(theme) {
 
 let savedTheme = null;
 try {
-  savedTheme = window.localStorage.getItem("kraken-theme");
+  savedTheme =
+    window.localStorage.getItem("karken-theme")
+    || window.localStorage.getItem("kraken-theme");
 } catch (_error) {
   savedTheme = null;
 }
@@ -716,7 +956,7 @@ document.querySelector("#theme-toggle").addEventListener("click", () => {
   const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(nextTheme);
   try {
-    window.localStorage.setItem("kraken-theme", nextTheme);
+    window.localStorage.setItem("karken-theme", nextTheme);
   } catch (_error) {
     showError("Your theme changed, but this browser could not save the preference.");
   }

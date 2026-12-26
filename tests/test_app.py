@@ -3,6 +3,7 @@ import re
 from datetime import date, timedelta
 
 import pytest
+from sqlalchemy import event
 
 from app import create_app
 
@@ -13,7 +14,7 @@ def app(tmp_path):
         {
             "TESTING": True,
             "SECRET_KEY": "test-only-session-key",
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'kraken-test.db'}",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'karken-test.db'}",
             "UPLOAD_FOLDER": str(tmp_path / "uploads"),
         }
     )
@@ -36,10 +37,12 @@ def csrf_token(client):
     return match.group(1)
 
 
-def api(client, method, path, *, json=None, data=None):
+def api(client, method, path, *, json=None, data=None, content_type=None):
     headers = {"X-CSRFToken": csrf_token(client)}
     request_method = getattr(client, method.lower())
-    return request_method(path, json=json, data=data, headers=headers)
+    return request_method(
+        path, json=json, data=data, content_type=content_type, headers=headers
+    )
 
 
 def register_user(client, username="task-owner", email=None, password="correct-horse-battery"):
@@ -67,11 +70,14 @@ def create_task(client, **overrides):
 
 def test_home_health_and_unauthenticated_api(app):
     anonymous = app.test_client()
-    assert anonymous.get("/").status_code == 200
+    home = anonymous.get("/")
+    assert home.status_code == 200
+    assert b"Karken 1.2" in home.data
+    assert b"karken-icon.svg" in home.data
     assert anonymous.get("/health").get_json() == {
         "status": "ok",
-        "name": "Kraken",
-        "version": "1.1",
+        "name": "Karken",
+        "version": "1.2",
     }
     assert anonymous.get("/api/tasks").status_code == 401
 
@@ -235,6 +241,7 @@ def test_search_filter_and_reporting(client):
         description="Quarterly results",
         category="Work",
         priority="high",
+        tags=["urgent", "presentation"],
         due_date=(date.today() + timedelta(days=2)).isoformat(),
     )
     create_task(
@@ -259,6 +266,8 @@ def test_search_filter_and_reporting(client):
         "/api/tasks?title=presentation&category=work&priority=high&status=active",
     ).get_json()["tasks"]
     assert [item["id"] for item in filtered] == [first["id"]]
+    tagged = api(client, "get", "/api/tasks?tag=urgent").get_json()["tasks"]
+    assert [item["id"] for item in tagged] == [first["id"]]
     due = api(
         client,
         "get",
@@ -456,7 +465,186 @@ def test_s3_configuration_requires_bucket():
                 "TESTING": True,
                 "SECRET_KEY": "test-key",
                 "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
-                "KRAKEN_STORAGE_BACKEND": "s3",
+                "KARKEN_STORAGE_BACKEND": "s3",
                 "S3_BUCKET": None,
             }
         )
+
+
+def test_task_list_pagination_bounds_and_total(client):
+    for number in range(3):
+        create_task(client, title=f"Paged task {number}")
+
+    first_page = api(client, "get", "/api/tasks?page=1&per_page=2").get_json()
+    assert [task["title"] for task in first_page["tasks"]] == [
+        "Paged task 2",
+        "Paged task 1",
+    ]
+    assert first_page["pagination"] == {
+        "page": 1,
+        "per_page": 2,
+        "total": 3,
+        "pages": 2,
+        "has_next": True,
+        "has_previous": False,
+    }
+    second_page = api(client, "get", "/api/tasks?page=2&per_page=2").get_json()
+    assert [task["title"] for task in second_page["tasks"]] == ["Paged task 0"]
+    assert second_page["pagination"]["has_previous"] is True
+    assert api(client, "get", "/api/tasks?page=0").status_code == 400
+    assert api(client, "get", "/api/tasks?page=1000001").status_code == 400
+    assert api(client, "get", "/api/tasks?per_page=101").status_code == 400
+
+
+def test_subtasks_tags_audit_and_editor_permissions(app, client):
+    task = create_task(client, tags=["Planning", "urgent"])
+    assert task["tags"] == ["Planning", "urgent"]
+    task_id = task["id"]
+
+    created = api(
+        client,
+        "post",
+        f"/api/tasks/{task_id}/subtasks",
+        json={"title": "Outline sections"},
+    )
+    assert created.status_code == 201
+    subtask = created.get_json()["subtask"]
+    assert subtask["completed"] is False
+    changed = api(
+        client,
+        "patch",
+        f"/api/subtasks/{subtask['id']}",
+        json={"completed": True},
+    )
+    assert changed.status_code == 200
+    assert changed.get_json()["subtask"]["completed"] is True
+
+    history = api(client, "get", f"/api/tasks/{task_id}/activity").get_json()["activity"]
+    assert {item["action"] for item in history} >= {
+        "created",
+        "subtask_created",
+        "subtask_updated",
+    }
+
+    viewer = app.test_client()
+    register_user(viewer, username="list-viewer")
+    api(
+        client,
+        "post",
+        f"/api/tasks/{task_id}/shares",
+        json={"user": "list-viewer", "permission": "viewer"},
+    )
+    assert api(viewer, "post", f"/api/tasks/{task_id}/subtasks",
+               json={"title": "Not allowed"}).status_code == 403
+    assert api(viewer, "get", f"/api/tasks/{task_id}/activity").status_code == 200
+
+
+def test_templates_exports_and_imports_are_owner_scoped(app, client):
+    created_template = api(
+        client,
+        "post",
+        "/api/templates",
+        json={
+            "name": "Weekly report",
+            "title": "Prepare weekly report",
+            "description": "Gather this week's results",
+            "priority": "high",
+            "category": "Work",
+            "recurrence": "weekly",
+        },
+    )
+    assert created_template.status_code == 201
+    template_id = created_template.get_json()["template"]["id"]
+    applied = api(client, "post", f"/api/templates/{template_id}/apply")
+    assert applied.status_code == 201
+    assert applied.get_json()["task"]["recurrence"] == "weekly"
+    assert api(client, "get", "/api/export?format=json").status_code == 200
+    json_export = api(client, "get", "/api/export?format=json").get_json()
+    exported_task = next(
+        item for item in json_export["tasks"] if item["title"] == "Prepare weekly report"
+    )
+    assert exported_task["recurrence"] == "weekly"
+    csv_export = api(client, "get", "/api/export?format=csv")
+    assert csv_export.status_code == 200
+    assert b"Prepare weekly report" in csv_export.data
+
+    imported = api(
+        client,
+        "post",
+        "/api/import",
+        json={
+            "tasks": [
+                {
+                    "title": "Imported safely",
+                    "description": "",
+                    "priority": "low",
+                    "category": "Personal",
+                    "tags": ["from-json"],
+                }
+            ]
+        },
+    )
+    assert imported.status_code == 201
+    assert imported.get_json()["imported"] == 1
+
+    outsider = app.test_client()
+    register_user(outsider, username="template-outsider")
+    assert api(outsider, "get", f"/api/templates/{template_id}").status_code == 404
+
+
+def test_csv_import_and_cached_reads_invalidate_after_writes(client):
+    create_task(client, title="Existing")
+    first_list = api(client, "get", "/api/tasks").get_json()
+    first_stats = api(client, "get", "/api/stats").get_json()
+    assert first_list["pagination"]["total"] == 1
+    assert first_stats["total"] == 1
+
+    csv_data = (
+        "title,description,priority,category,due_date,completed,recurrence,tags,subtasks\n"
+        'Imported CSV,,low,Personal,,False,,csv-tag,"[{""title"":""Review"",""completed"":false}]"\n'
+    )
+    imported = api(
+        client,
+        "post",
+        "/api/import",
+        data=csv_data,
+        content_type="text/csv",
+    )
+    assert imported.status_code == 201
+    assert imported.get_json()["imported"] == 1
+    refreshed = api(client, "get", "/api/tasks").get_json()
+    stats = api(client, "get", "/api/stats").get_json()
+    assert refreshed["pagination"]["total"] == 2
+    csv_task = next(item for item in refreshed["tasks"] if item["title"] == "Imported CSV")
+    assert csv_task["tags"] == ["csv-tag"]
+    assert csv_task["subtask_count"] == 1
+    assert stats["total"] == 2
+
+
+def test_task_list_query_count_stays_bounded_and_uses_cache(client, app):
+    for number in range(3):
+        create_task(client, title=f"Query count {number}")
+
+    from extensions import db
+
+    statements = []
+    with app.app_context():
+        engine = db.engine
+
+        def count_query(_connection, _cursor, statement, _parameters, _context, _many):
+            if statement.lstrip().upper().startswith(("SELECT", "INSERT")):
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", count_query)
+        try:
+            first = api(client, "get", "/api/tasks")
+            first_count = len(statements)
+            statements.clear()
+            second = api(client, "get", "/api/tasks")
+            cached_count = len(statements)
+        finally:
+            event.remove(engine, "before_cursor_execute", count_query)
+
+    assert first.status_code == second.status_code == 200
+    assert first_count <= 14
+    assert cached_count <= 3
