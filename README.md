@@ -50,6 +50,10 @@ All credentials are supplied through environment variables or an excluded
 | `SMTP_USE_TLS`, `SMTP_USE_SSL` | Choose STARTTLS (default) or implicit TLS, not both |
 | `KARKEN_COOKIE_SECURE` | Force secure cookies outside production when set to `true` |
 | `PORT` | HTTP port (default `5000`) |
+| `ARENA_API_KEY` | Optional Arena API key; leave empty to disable the Arena integration |
+| `ARENA_BASE_URL` | Arena OpenAI-compatible base URL (default `https://api.arena.ai/v1`) |
+| `ARENA_MODEL` | Default Arena model ID (default `arena-auto`) |
+| `ARENA_TIMEOUT_SECONDS` | Arena request timeout in seconds (default `30`) |
 
 The default SQLite filename remains `kraken.db` to preserve data from earlier
 releases. Legacy `KRAKEN_*` and `TASKFLOW_*` configuration names are also
@@ -63,6 +67,56 @@ S3 authentication uses the standard boto3 credential chain (environment,
 instance role, or workload identity); access keys are never embedded in the
 application. Uploaded files are private and served only through authenticated,
 permission-checked download routes.
+
+## Arena AI (optional)
+
+TaskFlow/Karken does not join an Arena chat or agent workspace as a
+participant; there is no supported way to invite an Arena agent into this
+application. The supported connection is the [Arena API](https://platform.arena.ai/docs/api):
+an external, OpenAI-compatible model service reached with an API key. If
+you want Arena's agent mode itself, run it separately at
+<https://arena.ai/agent> and bring results back through the existing
+JSON/CSV import (`POST /api/import`).
+
+To configure the API connection:
+
+1. Create an API key on the
+   [Arena API Keys page](https://platform.arena.ai/dashboard/keys) and store
+   it only in `.env` or your secret manager. Never commit it.
+2. Set `ARENA_API_KEY`, and optionally `ARENA_BASE_URL`, `ARENA_MODEL`, and
+   `ARENA_TIMEOUT_SECONDS` (see `.env.example`). Leave `ARENA_API_KEY` empty
+   to disable the integration; the app runs normally without it.
+3. Verify the connection without starting the server:
+
+   ```bash
+   flask --app app check-arena
+   ```
+
+   The command lists the models your key can call and never prints the key.
+   A signed-in user can also check `GET /api/arena/status`, which returns
+   only `configured`, `base_url`, and `model` — never the key.
+
+Programmatic use goes through the dependency-free client in
+`arena_client.py`:
+
+```python
+from arena_client import arena_client_from_config
+
+with app.app_context():
+    client = arena_client_from_config(app.config)
+    models = client.list_models()
+    reply = client.chat_completion(
+        [{"role": "user", "content": "Summarize my overdue tasks"}]
+    )
+```
+
+Requests are charged to your Arena workspace, shared-key rate limits apply
+(a `429` response raises `ArenaError` with `status` and `retry_after`
+available), and Arena does not fall back to another model when a request
+fails. The default `arena-auto` model is tuned for coding tasks; for
+general task text, calling a direct model ID from `GET /v1/models` may
+behave more predictably. No HTTP endpoint in TaskFlow forwards chat
+requests to Arena, so web traffic cannot silently spend workspace credits.
 
 ## Database migrations
 
@@ -166,6 +220,7 @@ endpoints and `/api/auth/me`. Mutating requests require CSRF protection.
 | `GET`, `POST` | `/api/templates` | List or create private task templates |
 | `GET`, `DELETE` | `/api/templates/<id>` | Read or delete an owned template |
 | `POST` | `/api/templates/<id>/apply` | Create a task from an owned template |
+| `GET` | `/api/arena/status` | Arena connection status (configured/base URL/model only; never the key) |
 | `GET` | `/api/export?format=json\|csv` | Export the signed-in user's tasks |
 | `POST` | `/api/import` | Import owned tasks from JSON or CSV |
 

@@ -39,6 +39,11 @@ from sqlalchemy.orm import selectinload
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 
+from arena_client import (
+    ArenaError,
+    arena_client_from_config,
+    normalize_arena_base_url,
+)
 from extensions import csrf, db, login_manager, migrate
 from models import (
     ActivityLog,
@@ -119,6 +124,19 @@ def _database_uri(value):
     if value.startswith("postgresql://"):
         return "postgresql+psycopg://" + value[len("postgresql://") :]
     return f"sqlite:///{Path(value).expanduser().resolve()}"
+
+
+def _env_positive_float(name, default):
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a number.") from None
+    if value <= 0:
+        raise RuntimeError(f"{name} must be positive.")
+    return value
 
 
 def _read_json():
@@ -564,6 +582,13 @@ def create_app(test_config=None):
         SMTP_FROM=os.environ.get("SMTP_FROM"),
         SMTP_USE_TLS=os.environ.get("SMTP_USE_TLS", "true").lower() == "true",
         SMTP_USE_SSL=os.environ.get("SMTP_USE_SSL", "false").lower() == "true",
+        # Optional Arena AI API integration. Leave ARENA_API_KEY unset/empty
+        # to disable it; the key is read from the environment only and is
+        # never exposed through the API.
+        ARENA_API_KEY=os.environ.get("ARENA_API_KEY", "").strip() or None,
+        ARENA_BASE_URL=os.environ.get("ARENA_BASE_URL", "https://api.arena.ai/v1"),
+        ARENA_MODEL=os.environ.get("ARENA_MODEL") or "arena-auto",
+        ARENA_TIMEOUT_SECONDS=_env_positive_float("ARENA_TIMEOUT_SECONDS", 30.0),
     )
 
     provided_config = dict(test_config or {})
@@ -583,6 +608,15 @@ def create_app(test_config=None):
         raise RuntimeError("Configure SMTP_USE_TLS or SMTP_USE_SSL, not both.")
     if app.config["SMTP_HOST"] and not app.config["SMTP_FROM"]:
         raise RuntimeError("SMTP_FROM is required when SMTP_HOST is configured.")
+    try:
+        app.config["ARENA_BASE_URL"] = normalize_arena_base_url(
+            app.config.get("ARENA_BASE_URL")
+        )
+    except ValueError as error:
+        raise RuntimeError(str(error)) from error
+    app.config["ARENA_MODEL"] = (
+        str(app.config.get("ARENA_MODEL") or "").strip() or "arena-auto"
+    )
 
     if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:"):
         app.config["SQLALCHEMY_ENGINE_OPTIONS"].setdefault(
@@ -649,6 +683,16 @@ def create_app(test_config=None):
     def health():
         db.session.execute(text("SELECT 1"))
         return jsonify(status="ok", name=APP_NAME, version=APP_VERSION)
+
+    @app.get("/api/arena/status")
+    @login_required
+    def arena_status():
+        # Connection metadata only; the API key is never returned.
+        return jsonify(
+            configured=bool(app.config.get("ARENA_API_KEY")),
+            base_url=app.config["ARENA_BASE_URL"],
+            model=app.config["ARENA_MODEL"],
+        )
 
     @app.get("/api/auth/me")
     def auth_me():
@@ -1659,6 +1703,40 @@ def create_app(test_config=None):
         count = _run_due_reminders()
         current_app.logger.info("Created %s new due-date notifications.", count)
         print(f"Created {count} new due-date notification(s).")
+
+    @app.cli.command("check-arena")
+    def check_arena_command():
+        """Verify Arena API credentials by listing available models."""
+        try:
+            client = arena_client_from_config(current_app.config)
+        except ValueError as error:
+            print(f"Arena API configuration error: {error}")
+            raise SystemExit(1) from error
+        if not client.configured:
+            print(
+                "Arena API is not configured. Set ARENA_API_KEY in the "
+                "environment (see .env.example)."
+            )
+            raise SystemExit(1)
+        try:
+            payload = client.list_models()
+        except ArenaError as error:
+            print(f"Arena API check failed: {error}")
+            raise SystemExit(1) from error
+        entries = payload.get("data")
+        model_ids = [
+            entry["id"]
+            for entry in (entries if isinstance(entries, list) else [])
+            if isinstance(entry, dict) and entry.get("id")
+        ]
+        print(
+            f"Arena API connection OK ({client.config.base_url}); "
+            f"{len(model_ids)} model(s) available."
+        )
+        if model_ids:
+            shown = ", ".join(model_ids[:20])
+            extra = len(model_ids) - 20
+            print(f"Models: {shown}" + (f" (+{extra} more)" if extra > 0 else ""))
 
     return app
 
