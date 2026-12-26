@@ -42,6 +42,8 @@ from storage import attachment_storage
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
+APP_NAME = "Kraken"
+APP_VERSION = "1.1"
 VALID_PRIORITIES = {"low", "medium", "high"}
 VALID_RECURRENCES = {"daily", "weekly", "monthly"}
 TASK_FIELDS = {
@@ -85,7 +87,7 @@ def _is_utf8(data):
 
 def _database_uri(value):
     if not value:
-        return f"sqlite:///{BASE_DIR / 'instance' / 'taskflow.db'}"
+        return f"sqlite:///{BASE_DIR / 'instance' / 'kraken.db'}"
     value = str(value)
     if value == ":memory:":
         return "sqlite:///:memory:"
@@ -374,8 +376,12 @@ def create_app(test_config=None):
 
     app.config.from_mapping(
         SECRET_KEY=secret_key or secrets.token_hex(32),
+        APP_NAME=APP_NAME,
+        APP_VERSION=APP_VERSION,
         SQLALCHEMY_DATABASE_URI=_database_uri(
-            os.environ.get("DATABASE_URL") or os.environ.get("TASKFLOW_DATABASE")
+            os.environ.get("DATABASE_URL")
+            or os.environ.get("KRAKEN_DATABASE")
+            or os.environ.get("TASKFLOW_DATABASE")
         ),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
@@ -384,14 +390,18 @@ def create_app(test_config=None):
         UPLOAD_FOLDER=os.environ.get(
             "UPLOAD_FOLDER", str(BASE_DIR / "instance" / "uploads")
         ),
-        TASKFLOW_STORAGE_BACKEND=os.environ.get("TASKFLOW_STORAGE_BACKEND", "local").lower(),
+        KRAKEN_STORAGE_BACKEND=os.environ.get(
+            "KRAKEN_STORAGE_BACKEND",
+            os.environ.get("TASKFLOW_STORAGE_BACKEND", "local"),
+        ).lower(),
         S3_BUCKET=os.environ.get("S3_BUCKET"),
         S3_ENDPOINT_URL=os.environ.get("S3_ENDPOINT_URL"),
         S3_REGION=os.environ.get("S3_REGION"),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=(
-            os.environ.get("TASKFLOW_COOKIE_SECURE", "").lower() == "true"
+            os.environ.get("KRAKEN_COOKIE_SECURE",
+                           os.environ.get("TASKFLOW_COOKIE_SECURE", "")).lower() == "true"
             or app_env == "production"
         ),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
@@ -411,10 +421,10 @@ def create_app(test_config=None):
     if legacy_database is not None and "SQLALCHEMY_DATABASE_URI" not in provided_config:
         app.config["SQLALCHEMY_DATABASE_URI"] = _database_uri(legacy_database)
 
-    if app.config["TASKFLOW_STORAGE_BACKEND"] not in {"local", "s3"}:
-        raise RuntimeError("TASKFLOW_STORAGE_BACKEND must be local or s3.")
+    if app.config["KRAKEN_STORAGE_BACKEND"] not in {"local", "s3"}:
+        raise RuntimeError("KRAKEN_STORAGE_BACKEND must be local or s3.")
     if (
-        app.config["TASKFLOW_STORAGE_BACKEND"] == "s3"
+        app.config["KRAKEN_STORAGE_BACKEND"] == "s3"
         and not app.config.get("S3_BUCKET")
     ):
         raise RuntimeError("S3_BUCKET is required when S3 storage is enabled.")
@@ -487,7 +497,7 @@ def create_app(test_config=None):
     @app.get("/health")
     def health():
         db.session.execute(text("SELECT 1"))
-        return jsonify(status="ok")
+        return jsonify(status="ok", name=APP_NAME, version=APP_VERSION)
 
     @app.get("/api/auth/me")
     def auth_me():

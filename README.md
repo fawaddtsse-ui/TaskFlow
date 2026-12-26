@@ -1,6 +1,6 @@
-# TaskFlow
+# Kraken 1.1
 
-TaskFlow is a Flask task manager with private accounts, SQLite or PostgreSQL
+Kraken 1.1 is a Flask task manager with private accounts, SQLite or PostgreSQL
 storage, task sharing, due-date reminders, recurring tasks, protected file
 attachments, advanced search, and a responsive dashboard.
 
@@ -38,7 +38,7 @@ All credentials are supplied through environment variables or an excluded
 | `SECRET_KEY` | Flask signing and CSRF key; required when `APP_ENV=production` |
 | `APP_ENV` | Use `production` to require a key and secure session cookies |
 | `DATABASE_URL` | SQLAlchemy URL; defaults to local SQLite |
-| `TASKFLOW_STORAGE_BACKEND` | `local` (default) or `s3` |
+| `KRAKEN_STORAGE_BACKEND` | `local` (default) or `s3` |
 | `UPLOAD_FOLDER` | Local attachment directory |
 | `S3_BUCKET` | Required for S3-compatible storage |
 | `S3_ENDPOINT_URL` | Optional S3-compatible endpoint, such as a private object store |
@@ -47,7 +47,7 @@ All credentials are supplied through environment variables or an excluded
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional SMTP authentication; provide both or neither |
 | `SMTP_FROM` | Sender address; required when `SMTP_HOST` is set |
 | `SMTP_USE_TLS`, `SMTP_USE_SSL` | Choose STARTTLS (default) or implicit TLS, not both |
-| `TASKFLOW_COOKIE_SECURE` | Force secure cookies outside production when set to `true` |
+| `KRAKEN_COOKIE_SECURE` | Force secure cookies outside production when set to `true` |
 | `PORT` | HTTP port (default `5000`) |
 
 For PostgreSQL, set `DATABASE_URL` to a `postgresql+psycopg://...` URL obtained
@@ -100,7 +100,7 @@ parameters are documented below.
 
 ## Reminders and notifications
 
-TaskFlow creates deduplicated in-app due-date notifications for active tasks
+Kraken creates deduplicated in-app due-date notifications for active tasks
 that are due today or overdue. Schedule this command to run daily using your
 deployment's scheduler:
 
@@ -167,10 +167,10 @@ and Docker build/smoke checks on pushes and pull requests to `main`.
 Build and run with persistent SQLite data and attachments:
 
 ```bash
-docker build -t taskflow .
+docker build -t kraken .
 docker run --rm -p 5000:5000 \
   -e SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
-  -v taskflow-data:/app/instance taskflow
+  -v kraken-data:/app/instance kraken
 ```
 
 Production containers require `SECRET_KEY`; pass production secrets through

@@ -707,7 +707,7 @@ function applyTheme(theme) {
 
 let savedTheme = null;
 try {
-  savedTheme = window.localStorage.getItem("taskflow-theme");
+  savedTheme = window.localStorage.getItem("kraken-theme");
 } catch (_error) {
   savedTheme = null;
 }
@@ -716,7 +716,7 @@ document.querySelector("#theme-toggle").addEventListener("click", () => {
   const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(nextTheme);
   try {
-    window.localStorage.setItem("taskflow-theme", nextTheme);
+    window.localStorage.setItem("kraken-theme", nextTheme);
   } catch (_error) {
     showError("Your theme changed, but this browser could not save the preference.");
   }

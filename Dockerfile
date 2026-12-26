@@ -3,7 +3,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     APP_ENV=production \
-    DATABASE_URL=sqlite:////app/instance/taskflow.db \
+    DATABASE_URL=sqlite:////app/instance/kraken.db \
     UPLOAD_FOLDER=/app/instance/uploads
 
 WORKDIR /app

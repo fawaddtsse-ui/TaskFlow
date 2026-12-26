@@ -13,7 +13,7 @@ def app(tmp_path):
         {
             "TESTING": True,
             "SECRET_KEY": "test-only-session-key",
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'taskflow-test.db'}",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'kraken-test.db'}",
             "UPLOAD_FOLDER": str(tmp_path / "uploads"),
         }
     )
@@ -68,7 +68,11 @@ def create_task(client, **overrides):
 def test_home_health_and_unauthenticated_api(app):
     anonymous = app.test_client()
     assert anonymous.get("/").status_code == 200
-    assert anonymous.get("/health").get_json() == {"status": "ok"}
+    assert anonymous.get("/health").get_json() == {
+        "status": "ok",
+        "name": "Kraken",
+        "version": "1.1",
+    }
     assert anonymous.get("/api/tasks").status_code == 401
 
 
@@ -452,7 +456,7 @@ def test_s3_configuration_requires_bucket():
                 "TESTING": True,
                 "SECRET_KEY": "test-key",
                 "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
-                "TASKFLOW_STORAGE_BACKEND": "s3",
+                "KRAKEN_STORAGE_BACKEND": "s3",
                 "S3_BUCKET": None,
             }
         )

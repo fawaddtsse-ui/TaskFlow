@@ -29,10 +29,10 @@ jobs:
       - name: Check JavaScript syntax
         run: node --check static/js/app.js
       - name: Build Docker image
-        run: docker build -t taskflow-ci .
+        run: docker build -t kraken-ci .
       - name: Smoke-test Docker image
         run: |
-          docker run --rm -d --name taskflow-ci -e APP_ENV=development -p 127.0.0.1:5000:5000 taskflow-ci
+          docker run --rm -d --name kraken-ci -e APP_ENV=development -p 127.0.0.1:5000:5000 kraken-ci
           for attempt in $(seq 1 20); do
             if curl --fail --silent http://127.0.0.1:5000/health; then
               break
@@ -40,4 +40,4 @@ jobs:
             sleep 1
           done
           curl --fail --silent --output /dev/null http://127.0.0.1:5000/
-          docker stop taskflow-ci
+          docker stop kraken-ci

@@ -4,19 +4,21 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f6fa">
+    <meta name="application-name" content="Kraken 1.1">
+    <meta name="description" content="Kraken 1.1 task manager">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>TaskFlow — make room for what matters</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/taskflow-icon.svg') }}">
-    <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/taskflow-icon.svg') }}">
+    <title>Kraken 1.1 — make room for what matters</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/kraken-icon.svg') }}">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/kraken-icon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
   </head>
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <a class="brand" href="/" aria-label="TaskFlow home">
-          <img class="brand-mark" src="{{ url_for('static', filename='img/taskflow-icon.svg') }}" alt="" width="34" height="34">
-          <span>TaskFlow</span>
+        <a class="brand" href="/" aria-label="Kraken 1.1 home">
+          <img class="brand-mark" src="{{ url_for('static', filename='img/kraken-icon.svg') }}" alt="" width="34" height="34">
+          <span>Kraken</span>
         </a>
         <div class="topbar-actions">
           <span class="today-label" id="today-label"></span>
@@ -237,7 +239,7 @@
       <input id="attachment-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv" hidden>
       <footer class="footer">
         <span>One thing at a time.</span>
-        <span>TaskFlow</span>
+        <span>Kraken 1.1</span>
       </footer>
     </div>
   </body>

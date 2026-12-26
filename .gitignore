@@ -10,6 +10,7 @@ htmlcov/
 !.env.example
 instance/
 taskflow.db
+kraken.db
 *.db-shm
 *.db-wal
 uploads/
