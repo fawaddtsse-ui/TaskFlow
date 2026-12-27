@@ -21,6 +21,7 @@ from flask import (
     jsonify,
     redirect,
     render_template,
+    Response,
     request,
     send_file,
     session,
@@ -65,7 +66,7 @@ from storage import attachment_storage
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 APP_NAME = "Karken"
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 VALID_PRIORITIES = {"low", "medium", "high"}
 VALID_RECURRENCES = {"daily", "weekly", "monthly"}
 MAX_PAGE_SIZE = 100
@@ -176,6 +177,7 @@ def _task_json(task):
         "category": task.category,
         "due_date": task.due_date.isoformat() if task.due_date else None,
         "completed": bool(task.completed),
+        "completed_at": task.completed_at.isoformat() if task.completed_at else None,
         "recurrence": task.recurrence,
         "tags": [tag.name for tag in task.tags],
         "subtask_count": len(subtasks),
@@ -298,6 +300,117 @@ def _next_due_date(due_date, recurrence):
     month_index = due_date.month % 12 + 1
     year = due_date.year + (due_date.month == 12)
     return date(year, month_index, min(due_date.day, calendar.monthrange(year, month_index)[1]))
+
+
+def _parse_quick_add(text, today=None):
+    """Parse shorthand task text into task values.
+
+    Supported tokens anywhere in the text: ``#tag``, ``!high``/``!medium``/
+    ``!low``, ``@Category``, ``today``, ``tomorrow``, ``in 3d``, ``in 2w``,
+    and explicit ``YYYY-MM-DD`` dates. Remaining words form the title.
+    """
+    if not isinstance(text, str):
+        raise ValueError("Quick-add text must be a string.")
+    today = today or date.today()
+    title_words = []
+    tags = []
+    seen_tags = set()
+    priority = None
+    category = None
+    due_date = None
+    tokens = text.split()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        lowered = token.lower()
+        if lowered.startswith("#") and len(token) > 1:
+            tag = token[1:].strip(",")
+            if not tag or len(tag) > 40:
+                raise ValueError("Quick-add tags must be 40 characters or fewer.")
+            normalized = tag.casefold()
+            if normalized not in seen_tags and len(tags) < 20:
+                seen_tags.add(normalized)
+                tags.append(tag)
+            continue
+        if lowered.startswith("!") and lowered[1:] in VALID_PRIORITIES:
+            priority = lowered[1:]
+            continue
+        if lowered.startswith("@") and len(token) > 1:
+            category = token[1:].strip(",")
+            if len(category) > 80:
+                raise ValueError(
+                    "Quick-add category must be 80 characters or fewer."
+                )
+            continue
+        if lowered == "today":
+            due_date = today
+            continue
+        if lowered == "tomorrow":
+            due_date = today + timedelta(days=1)
+            continue
+        relative_days = None
+        compact = re.fullmatch(r"in(\d+)([dw])", lowered)
+        if compact:
+            relative_days = int(compact.group(1)) * (
+                7 if compact.group(2) == "w" else 1
+            )
+        elif lowered == "in" and index < len(tokens):
+            spaced = re.fullmatch(r"(\d+)([dw])", tokens[index].lower())
+            if spaced:
+                relative_days = int(spaced.group(1)) * (
+                    7 if spaced.group(2) == "w" else 1
+                )
+                index += 1
+        if relative_days is not None:
+            if relative_days > 3650:
+                raise ValueError(
+                    "Quick-add relative dates are limited to about 10 years."
+                )
+            due_date = today + timedelta(days=relative_days)
+            continue
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
+            try:
+                due_date = date.fromisoformat(token)
+            except ValueError as error:
+                raise ValueError(
+                    "Quick-add dates must use YYYY-MM-DD format."
+                ) from error
+            continue
+        title_words.append(token)
+    title = " ".join(title_words).strip()
+    if not title:
+        raise ValueError("Quick-add text must include a task title.")
+    if len(title) > 200:
+        raise ValueError("Title must be 200 characters or fewer.")
+    return {
+        "title": title,
+        "priority": priority or "medium",
+        "category": category or "General",
+        "due_date": due_date,
+        "tags": tags,
+    }
+
+
+def _ics_escape(value):
+    return (
+        value.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\n")
+        .replace("\n", "\\n")
+    )
+
+
+def _ics_fold(line):
+    if len(line) <= 75:
+        return [line]
+    folded = [line[:75]]
+    rest = line[75:]
+    while rest:
+        folded.append(" " + rest[:74])
+        rest = rest[74:]
+    return folded
 
 
 def _visible_tasks_query():
@@ -933,6 +1046,8 @@ def create_app(test_config=None):
             return _error(str(error))
         tags = values.pop("tags")
         task = Task(owner_id=current_user.id, **values)
+        if task.completed:
+            task.completed_at = utcnow()
         _apply_task_tags(task, tags)
         db.session.add(task)
         db.session.flush()
@@ -940,6 +1055,124 @@ def create_app(test_config=None):
         _invalidate_read_caches()
         db.session.commit()
         return jsonify(task=_task_json(task)), 201
+
+    @app.post("/api/tasks/bulk")
+    @login_required
+    def bulk_update_tasks():
+        try:
+            payload = _read_json()
+        except ValueError as error:
+            return _error(str(error))
+        unknown = set(payload) - {"task_ids", "action", "priority"}
+        if unknown:
+            return _error(f"Unsupported field: {sorted(unknown)[0]}.")
+        task_ids = payload.get("task_ids")
+        action = payload.get("action")
+        if not isinstance(task_ids, list) or not task_ids or len(task_ids) > 100:
+            return _error("task_ids must contain between 1 and 100 task IDs.")
+        if any(
+            not isinstance(task_id, int) or isinstance(task_id, bool)
+            for task_id in task_ids
+        ):
+            return _error("Each task ID must be an integer.")
+        if action not in {"complete", "reopen", "delete", "set_priority"}:
+            return _error(
+                "Action must be complete, reopen, delete, or set_priority."
+            )
+        priority = payload.get("priority")
+        if action == "set_priority" and priority not in VALID_PRIORITIES:
+            return _error("Priority must be low, medium, or high.")
+
+        unique_ids = list(dict.fromkeys(task_ids))
+        tasks = db.session.scalars(
+            select(Task)
+            .options(*_task_load_options())
+            .where(Task.id.in_(unique_ids))
+        ).all()
+        by_id = {task.id: task for task in tasks}
+        updated = []
+        skipped = []
+        for task_id in unique_ids:
+            task = by_id.get(task_id)
+            permission = _task_permission(task) if task is not None else None
+            if task is None or permission is None:
+                skipped.append(task_id)
+                continue
+            if action == "delete":
+                if permission != "owner":
+                    skipped.append(task_id)
+                    continue
+                for attachment in task.attachments:
+                    attachment_storage.delete(attachment.storage_key)
+                _record_activity(task, "deleted", "Task deleted in bulk.")
+                db.session.delete(task)
+                updated.append(task_id)
+                continue
+            if permission == "viewer":
+                skipped.append(task_id)
+                continue
+            changed = False
+            if action == "complete" and not task.completed:
+                task.completed = True
+                task.completed_at = utcnow()
+                changed = True
+                _record_activity(task, "completed", "Task completed in bulk.")
+                if task.recurrence:
+                    existing_next = db.session.scalar(
+                        select(Task.id).where(
+                            Task.recurrence_source_id == task.id
+                        )
+                    )
+                    if existing_next is None:
+                        db.session.add(_safe_next_task(task))
+            elif action == "reopen" and task.completed:
+                task.completed = False
+                task.completed_at = None
+                changed = True
+                _record_activity(task, "updated", "Task reopened in bulk.")
+            elif action == "set_priority" and task.priority != priority:
+                task.priority = priority
+                changed = True
+                _record_activity(
+                    task, "updated", f"Priority set to {priority} in bulk."
+                )
+            (updated if changed else skipped).append(task_id)
+        _invalidate_read_caches()
+        db.session.commit()
+        return jsonify(action=action, updated=updated, skipped=skipped)
+
+    @app.post("/api/tasks/quick")
+    @login_required
+    def quick_create_task():
+        try:
+            payload = _read_json()
+            unknown = set(payload) - {"text"}
+            if unknown:
+                raise ValueError(f"Unsupported field: {sorted(unknown)[0]}.")
+            values = _parse_quick_add(payload.get("text"))
+        except ValueError as error:
+            return _error(str(error))
+        tags = values.pop("tags")
+        due_date = values.pop("due_date")
+        task = Task(owner_id=current_user.id, due_date=due_date, **values)
+        _apply_task_tags(task, tags)
+        db.session.add(task)
+        db.session.flush()
+        _record_activity(task, "created", "Task created via quick add.")
+        _invalidate_read_caches()
+        db.session.commit()
+        return (
+            jsonify(
+                task=_task_json(task),
+                parsed={
+                    "priority": task.priority,
+                    "category": task.category,
+                    "due_date": task.due_date.isoformat() if task.due_date else None,
+                    "tags": tags,
+                },
+            ),
+            201,
+        )
 
     @app.post("/api/seed")
     @login_required
@@ -992,6 +1225,10 @@ def create_app(test_config=None):
             changed_fields.append("tags")
         for name, value in values.items():
             setattr(task, name, value)
+        if not was_completed and task.completed:
+            task.completed_at = utcnow()
+        elif was_completed and not task.completed:
+            task.completed_at = None
         if "tags" in changed_fields:
             _apply_task_tags(task, tags)
         if not was_completed and task.completed and task.recurrence:
@@ -1296,6 +1533,53 @@ def create_app(test_config=None):
             download_name="karken-tasks.csv",
         )
 
+    @app.get("/api/calendar.ics")
+    @login_required
+    def export_calendar():
+        tasks = db.session.scalars(
+            select(Task)
+            .options(*_task_load_options())
+            .where(
+                Task.owner_id == current_user.id,
+                Task.due_date.is_not(None),
+            )
+            .order_by(Task.due_date.asc(), Task.id.asc())
+        ).all()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        lines = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Karken//TaskFlow//EN",
+            "CALSCALE:GREGORIAN",
+        ]
+        for task in tasks:
+            description = f"Category: {task.category}; Priority: {task.priority}"
+            if task.tags:
+                description += "; Tags: " + ", ".join(
+                    f"#{tag.name}" for tag in task.tags
+                )
+            lines.append("BEGIN:VEVENT")
+            lines.append(f"UID:{task.id}@karken")
+            lines.append(f"DTSTAMP:{stamp}")
+            lines.append(
+                f"DTSTART;VALUE=DATE:{task.due_date.strftime('%Y%m%d')}"
+            )
+            lines.append(f"SUMMARY:{_ics_escape(task.title)}")
+            lines.append(f"DESCRIPTION:{_ics_escape(description)}")
+            if task.completed:
+                lines.append("STATUS:COMPLETED")
+            lines.append("END:VEVENT")
+        lines.append("END:VCALENDAR")
+        folded = [part for line in lines for part in _ics_fold(line)]
+        payload = "\r\n".join(folded) + "\r\n"
+        response = Response(
+            payload.encode("utf-8"), content_type="text/calendar; charset=utf-8"
+        )
+        response.headers["Content-Disposition"] = (
+            'attachment; filename="karken-calendar.ics"'
+        )
+        return response
+
     @app.post("/api/import")
     @login_required
     def import_tasks():
@@ -1364,6 +1648,8 @@ def create_app(test_config=None):
         for values, subtasks in parsed_records:
             tags = values.pop("tags")
             task = Task(owner_id=current_user.id, **values)
+            if task.completed:
+                task.completed_at = utcnow()
             _apply_task_tags(task, tags)
             db.session.add(task)
             db.session.flush()
@@ -1676,6 +1962,60 @@ def create_app(test_config=None):
             priority: int(priority_counts.get(priority, 0))
             for priority in ("high", "medium", "low")
         }
+        today = date.today()
+        week_end = today + timedelta(days=6)
+        active = visible.c.completed.is_(False)
+        in_week = active & (visible.c.due_date >= today) & (visible.c.due_date <= week_end)
+        due_today = int(
+            db.session.scalar(
+                select(func.count())
+                .select_from(visible)
+                .where(active & (visible.c.due_date == today))
+            )
+            or 0
+        )
+        due_next_7_days = int(
+            db.session.scalar(
+                select(func.count()).select_from(visible).where(in_week)
+            )
+            or 0
+        )
+        workload_rows = db.session.execute(
+            select(visible.c.due_date, func.count())
+            .select_from(visible)
+            .where(in_week)
+            .group_by(visible.c.due_date)
+        ).all()
+        workload_counts = {row[0]: int(row[1]) for row in workload_rows}
+        workload_next_7_days = [
+            {
+                "date": (today + timedelta(days=offset)).isoformat(),
+                "count": workload_counts.get(today + timedelta(days=offset), 0),
+            }
+            for offset in range(7)
+        ]
+        completed_last_7_days = int(
+            db.session.scalar(
+                select(func.count())
+                .select_from(visible)
+                .where(visible.c.completed_at >= utcnow() - timedelta(days=7))
+            )
+            or 0
+        )
+        streak_rows = db.session.execute(
+            select(func.date(visible.c.completed_at))
+            .distinct()
+            .select_from(visible)
+            .where(visible.c.completed_at >= utcnow() - timedelta(days=366))
+        ).all()
+        completed_dates = {
+            date.fromisoformat(str(row[0])) for row in streak_rows if row[0]
+        }
+        completion_streak_days = 0
+        streak_cursor = today if today in completed_dates else today - timedelta(days=1)
+        while streak_cursor in completed_dates:
+            completion_streak_days += 1
+            streak_cursor -= timedelta(days=1)
         payload = {
             "total": total,
             "completed": completed,
@@ -1684,6 +2024,11 @@ def create_app(test_config=None):
             "completion_rate": round(completed * 100 / total, 1) if total else 0.0,
             "by_priority": by_priority,
             "categories": categories,
+            "due_today": due_today,
+            "due_next_7_days": due_next_7_days,
+            "workload_next_7_days": workload_next_7_days,
+            "completed_last_7_days": completed_last_7_days,
+            "completion_streak_days": completion_streak_days,
         }
         cached = db.session.get(StatsCache, current_user.id)
         if cached is None:

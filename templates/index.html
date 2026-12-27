@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f6fa">
-    <meta name="application-name" content="Karken 1.2">
-    <meta name="description" content="Karken 1.2 task manager">
+    <meta name="application-name" content="Karken 1.3">
+    <meta name="description" content="Karken 1.3 task manager">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Karken 1.2 — make room for what matters</title>
+    <title>Karken 1.3 — make room for what matters</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/karken-icon.svg') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/karken-icon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -16,7 +16,7 @@
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <a class="brand" href="/" aria-label="Karken 1.2 home">
+        <a class="brand" href="/" aria-label="Karken 1.3 home">
           <img class="brand-mark" src="{{ url_for('static', filename='img/karken-icon.svg') }}" alt="" width="34" height="34">
           <span>Karken</span>
         </a>
@@ -111,6 +111,7 @@
               <div><p class="eyebrow">AT A GLANCE</p><h2 id="priority-heading">Priority breakdown</h2></div>
             </div>
             <div id="priority-breakdown" class="priority-breakdown"></div>
+            <p class="workload-summary" id="workload-summary" aria-live="polite"></p>
           </section>
 
           <div class="workspace">
@@ -124,10 +125,18 @@
                   <span class="task-count" id="visible-count" aria-live="polite">0 tasks</span>
                   <a class="text-button" href="/api/export?format=json">Export JSON</a>
                   <a class="text-button" href="/api/export?format=csv">Export CSV</a>
+                  <a class="text-button" href="/api/calendar.ics">Export ICS</a>
                   <button class="text-button" id="import-trigger" type="button">Import</button>
                   <input id="import-input" type="file" accept=".json,.csv" hidden>
                 </div>
               </div>
+
+              <form class="quick-add" id="quick-add-form">
+                <label class="visually-hidden" for="quick-add-input">Quick add a task</label>
+                <input id="quick-add-input" type="text" maxlength="300" placeholder="Quick add: Call Ana tomorrow !high #phone @Family" autocomplete="off">
+                <button class="text-button" type="submit">Quick add</button>
+              </form>
+              <p class="quick-add-hint">Try <code>today</code>, <code>tomorrow</code>, <code>in 3d</code>, <code>in 2w</code>, <code>!high</code>, <code>#tag</code>, <code>@Category</code>, or a <code>YYYY-MM-DD</code> date.</p>
 
               <div class="filters" aria-label="Filter tasks">
                 <label class="search-box">
@@ -162,6 +171,14 @@
               </div>
 
               <div class="error-message" id="error-message" role="alert" hidden></div>
+              <div class="bulk-bar" id="bulk-bar" hidden>
+                <span id="bulk-count" aria-live="polite">0 selected</span>
+                <button class="text-button" type="button" data-bulk-action="complete">Complete</button>
+                <button class="text-button" type="button" data-bulk-action="reopen">Reopen</button>
+                <button class="text-button" type="button" data-bulk-action="set_priority" data-bulk-priority="high">Mark high priority</button>
+                <button class="text-button delete" type="button" data-bulk-action="delete">Delete</button>
+                <button class="text-button" id="bulk-clear" type="button">Clear</button>
+              </div>
               <div class="task-list" id="task-list" aria-live="polite"></div>
               <nav class="pagination" aria-label="Task list pages">
                 <button class="text-button" id="previous-page" type="button" disabled>Previous</button>
@@ -266,7 +283,7 @@
       </section>
       <footer class="footer">
         <span>One thing at a time.</span>
-        <span>Karken 1.2</span>
+        <span>Karken 1.3</span>
       </footer>
     </div>
   </body>

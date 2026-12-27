@@ -1,9 +1,35 @@
-# Karken 1.2
+# Karken 1.3
 
-Karken 1.2 is a Flask task manager with private accounts, SQLite or PostgreSQL
+Karken 1.3 is a Flask task manager with private accounts, SQLite or PostgreSQL
 storage, task sharing, due-date reminders, recurring tasks, protected file
 attachments, checklists, tags, reusable task templates, import/export, activity
-history, advanced search, and a responsive dashboard.
+history, advanced search, bulk operations, quick-add capture, productivity
+insights, iCalendar export, and a responsive dashboard.
+
+## What's new in 1.3
+
+- **Bulk operations** — select tasks in the dashboard (or call
+  `POST /api/tasks/bulk`) to complete, reopen, set priority on, or delete up
+  to 100 tasks in one request. Permissions still apply per task: editors can
+  complete/reopen/reprioritize shared tasks, viewers cannot, and only owners
+  can delete. Inaccessible or unchanged tasks are reported as `skipped`.
+  Completing recurring tasks in bulk spawns the next occurrence, just like
+  completing one at a time.
+- **Quick-add capture** — type shorthand in the dashboard's quick-add box or
+  `POST /api/tasks/quick` with `{"text": "..."}`. Supported tokens anywhere
+  in the text: `#tag`, `!high`/`!medium`/`!low`, `@Category`, `today`,
+  `tomorrow`, `in 3d`, `in 2w`, and explicit `YYYY-MM-DD` dates. The remaining
+  words become the title.
+- **Productivity insights** — `GET /api/stats` now also returns `due_today`,
+  `due_next_7_days`, `workload_next_7_days` (per-day counts for the coming
+  week), `completed_last_7_days`, and `completion_streak_days`. Tasks now
+  record `completed_at` whenever they are completed (and clear it on
+  reopen), which powers the new insights and is exposed in task responses.
+  Run `flask --app app db upgrade` to apply the migration (the Docker
+  entrypoint does this automatically).
+- **iCalendar export** — `GET /api/calendar.ics` downloads your dated tasks
+  as an iCalendar feed you can subscribe to in calendar apps. Completed
+  tasks are included with `STATUS:COMPLETED`.
 
 ## Local setup
 
@@ -212,7 +238,10 @@ endpoints and `/api/auth/me`. Mutating requests require CSRF protection.
 | `DELETE` | `/api/attachments/<id>` | Delete an attachment (owner/editor) |
 | `GET` | `/api/notifications` | List the signed-in user's notifications |
 | `PATCH` | `/api/notifications/<id>` | Mark a notification read/unread |
-| `GET` | `/api/stats` | Accessible-task completion, overdue, and priority totals |
+| `GET` | `/api/stats` | Accessible-task completion, overdue, and priority totals, plus 1.3 insights (due today/next 7 days, workload, completion streak) |
+| `POST` | `/api/tasks/bulk` | Bulk complete/reopen/delete/set_priority for up to 100 task IDs (per-task permissions apply) |
+| `POST` | `/api/tasks/quick` | Create a task from shorthand text with `#tag`, `!priority`, `@Category`, and due-date tokens |
+| `GET` | `/api/calendar.ics` | Download owned dated tasks as an iCalendar feed |
 | `POST` | `/api/seed` | Add sample tasks to the signed-in user's empty task list |
 | `GET`, `POST` | `/api/tasks/<id>/subtasks` | List or add checklist items |
 | `PATCH`, `DELETE` | `/api/subtasks/<id>` | Update or remove an authorized checklist item |
@@ -249,10 +278,10 @@ and Docker build/smoke checks on pushes and pull requests to `main`.
 Build and run with persistent SQLite data and attachments:
 
 ```bash
-docker build -t karken:1.2 .
+docker build -t karken:1.3 .
 docker run --rm -p 5000:5000 \
   -e SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
-  -v karken-data:/app/instance karken:1.2
+  -v karken-data:/app/instance karken:1.3
 ```
 
 Production containers require `SECRET_KEY`; pass production secrets through

@@ -33,6 +33,7 @@ class User(UserMixin, db.Model):
 class Task(db.Model):
     __table_args__ = (
         db.Index("ix_task_owner_completed_due", "owner_id", "completed", "due_date"),
+        db.Index("ix_task_owner_completed_at", "owner_id", "completed_at"),
         db.CheckConstraint(
             "priority IN ('low', 'medium', 'high')", name="ck_task_priority"
         ),
@@ -53,6 +54,7 @@ class Task(db.Model):
     category = db.Column(db.String(80), nullable=False, default="General", index=True)
     due_date = db.Column(db.Date, nullable=True, index=True)
     completed = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    completed_at = db.Column(db.DateTime(timezone=True), nullable=True)
     recurrence = db.Column(db.String(16), nullable=True)
     recurrence_source_id = db.Column(
         db.Integer, db.ForeignKey("task.id", ondelete="SET NULL"), nullable=True

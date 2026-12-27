@@ -29,6 +29,7 @@ let filterTimer = null;
 let currentTasks = [];
 let currentPage = 1;
 let dashboardRequestId = 0;
+const selectedTaskIds = new Set();
 
 function setCsrfToken(token) {
   if (token) csrfMeta.content = token;
@@ -95,6 +96,22 @@ async function postJson(url, payload) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+function updateBulkBar() {
+  const bar = document.querySelector("#bulk-bar");
+  if (!bar) return;
+  bar.hidden = selectedTaskIds.size === 0;
+  document.querySelector("#bulk-count").textContent =
+    `${selectedTaskIds.size} selected`;
+}
+
+function clearTaskSelection() {
+  selectedTaskIds.clear();
+  document
+    .querySelectorAll(".task-select")
+    .forEach((box) => { box.checked = false; });
+  updateBulkBar();
 }
 
 function appendText(parent, tagName, className, text) {
@@ -189,6 +206,14 @@ function renderTask(task) {
   main.className = "task-main";
   const titleRow = document.createElement("div");
   titleRow.className = "task-title-row";
+  if (task.can_edit) {
+    const select = document.createElement("input");
+    select.type = "checkbox";
+    select.className = "task-select";
+    select.checked = selectedTaskIds.has(task.id);
+    select.setAttribute("aria-label", `Select ${task.title} for bulk actions`);
+    titleRow.append(select);
+  }
   appendText(titleRow, "h3", "task-title", task.title);
   if (task.permission !== "owner") {
     appendText(titleRow, "span", "badge shared-badge", `${task.permission} · ${task.owner}`);
@@ -254,6 +279,8 @@ function renderTask(task) {
 
 function renderTasks(tasks, pagination) {
   currentTasks = tasks;
+  selectedTaskIds.clear();
+  updateBulkBar();
   taskList.replaceChildren();
   document.querySelector("#visible-count").textContent =
     `${tasks.length} shown · ${pagination.total} total`;
@@ -373,6 +400,15 @@ function renderStats(stats) {
     row.append(track);
     appendText(row, "span", "priority-count", String(count));
     breakdown.append(row);
+  }
+
+  const workload = document.querySelector("#workload-summary");
+  if (workload) {
+    const streak = stats.completion_streak_days || 0;
+    workload.textContent =
+      `Due today: ${stats.due_today || 0} · Next 7 days: ${stats.due_next_7_days || 0} · ` +
+      `Completed in last 7 days: ${stats.completed_last_7_days || 0} · ` +
+      `Completion streak: ${streak} day${streak === 1 ? "" : "s"}`;
   }
 }
 
@@ -559,6 +595,54 @@ taskForm.addEventListener("submit", async (event) => {
     });
     resetForm();
     await loadDashboard(isEditing ? currentPage : 1);
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
+document.querySelector("#quick-add-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("#quick-add-input");
+  const text = input.value.trim();
+  if (!text) return;
+  try {
+    await postJson("/api/tasks/quick", { text });
+    input.value = "";
+    loadDashboard(1);
+  } catch (error) {
+    showError(error.message);
+  }
+});
+
+taskList.addEventListener("change", (event) => {
+  if (!event.target.classList.contains("task-select")) return;
+  const card = event.target.closest("[data-task-id]");
+  if (!card) return;
+  const taskId = Number(card.dataset.taskId);
+  if (event.target.checked) {
+    selectedTaskIds.add(taskId);
+  } else {
+    selectedTaskIds.delete(taskId);
+  }
+  updateBulkBar();
+});
+
+document.querySelector("#bulk-bar").addEventListener("click", async (event) => {
+  if (event.target.id === "bulk-clear") {
+    clearTaskSelection();
+    return;
+  }
+  const button = event.target.closest("button[data-bulk-action]");
+  if (!button || selectedTaskIds.size === 0) return;
+  const action = button.dataset.bulkAction;
+  const payload = { task_ids: [...selectedTaskIds], action };
+  if (action === "set_priority") {
+    payload.priority = button.dataset.bulkPriority || "high";
+  }
+  try {
+    await postJson("/api/tasks/bulk", payload);
+    clearTaskSelection();
+    loadDashboard(currentPage);
   } catch (error) {
     showError(error.message);
   }

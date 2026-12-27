@@ -1,4 +1,4 @@
-# Karken 1.2 coding guidance
+# Karken 1.3 coding guidance
 
 ## Repository principles
 
