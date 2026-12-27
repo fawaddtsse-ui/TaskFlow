@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="static/img/karken-icon.svg" width="112" height="112" alt="Karken logo">
+</p>
+
 # Karken 1.3
 
 Karken 1.3 is a Flask task manager with private accounts, SQLite or PostgreSQL
