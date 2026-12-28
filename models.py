@@ -86,6 +86,51 @@ class Task(db.Model):
     recurrence_source = db.relationship(
         "Task", remote_side=[id], foreign_keys=[recurrence_source_id]
     )
+    dependencies = db.relationship(
+        "TaskDependency",
+        back_populates="task",
+        cascade="all, delete-orphan",
+        primaryjoin="Task.id == TaskDependency.task_id",
+    )
+    dependents = db.relationship(
+        "TaskDependency",
+        back_populates="depends_on",
+        cascade="all, delete-orphan",
+        primaryjoin="Task.id == TaskDependency.depends_on_id",
+    )
+
+
+class TaskDependency(db.Model):
+    """A "blocked by" edge: task cannot complete until depends_on completes."""
+
+    __table_args__ = (
+        db.UniqueConstraint("task_id", "depends_on_id", name="uq_task_dependency"),
+        db.CheckConstraint(
+            "task_id != depends_on_id", name="ck_task_dependency_not_self"
+        ),
+        db.Index("ix_task_dependency_task", "task_id"),
+        db.Index("ix_task_dependency_depends_on", "depends_on_id"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(
+        db.Integer,
+        db.ForeignKey("task.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    depends_on_id = db.Column(
+        db.Integer,
+        db.ForeignKey("task.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+    task = db.relationship(
+        "Task", back_populates="dependencies", foreign_keys=[task_id]
+    )
+    depends_on = db.relationship(
+        "Task", back_populates="dependents", foreign_keys=[depends_on_id]
+    )
 
 
 class TaskShare(db.Model):
@@ -197,6 +242,7 @@ class TaskTemplate(db.Model):
     priority = db.Column(db.String(16), nullable=False, default="medium")
     category = db.Column(db.String(80), nullable=False, default="General")
     recurrence = db.Column(db.String(16), nullable=True)
+    tags = db.Column(db.Text, nullable=False, default="[]")
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
 

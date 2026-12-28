@@ -72,12 +72,12 @@ def test_home_health_and_unauthenticated_api(app):
     anonymous = app.test_client()
     home = anonymous.get("/")
     assert home.status_code == 200
-    assert b"Karken 1.3" in home.data
+    assert b"Karken 1.4" in home.data
     assert b"karken-icon.svg" in home.data
     assert anonymous.get("/health").get_json() == {
         "status": "ok",
         "name": "Karken",
-        "version": "1.3",
+        "version": "1.4",
     }
     assert anonymous.get("/api/tasks").status_code == 401
 

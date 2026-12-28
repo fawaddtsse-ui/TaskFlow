@@ -54,6 +54,7 @@ from models import (
     StatsCache,
     Subtask,
     Task,
+    TaskDependency,
     TaskShare,
     TaskTag,
     TaskTemplate,
@@ -66,7 +67,7 @@ from storage import attachment_storage
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 APP_NAME = "Karken"
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 VALID_PRIORITIES = {"low", "medium", "high"}
 VALID_RECURRENCES = {"daily", "weekly", "monthly"}
 MAX_PAGE_SIZE = 100
@@ -178,6 +179,12 @@ def _task_json(task):
         "due_date": task.due_date.isoformat() if task.due_date else None,
         "completed": bool(task.completed),
         "completed_at": task.completed_at.isoformat() if task.completed_at else None,
+        "blocked_by": [dep.depends_on_id for dep in task.dependencies],
+        "blocking": [dep.task_id for dep in task.dependents],
+        "is_blocked": any(
+            dep.depends_on is not None and not dep.depends_on.completed
+            for dep in task.dependencies
+        ),
         "recurrence": task.recurrence,
         "tags": [tag.name for tag in task.tags],
         "subtask_count": len(subtasks),
@@ -302,12 +309,34 @@ def _next_due_date(due_date, recurrence):
     return date(year, month_index, min(due_date.day, calendar.monthrange(year, month_index)[1]))
 
 
+WEEKDAY_TOKENS = {
+    "monday": 0,
+    "mon": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "friday": 4,
+    "fri": 4,
+    "saturday": 5,
+    "sat": 5,
+    "sunday": 6,
+    "sun": 6,
+}
+
+
 def _parse_quick_add(text, today=None):
     """Parse shorthand task text into task values.
 
     Supported tokens anywhere in the text: ``#tag``, ``!high``/``!medium``/
-    ``!low``, ``@Category``, ``today``, ``tomorrow``, ``in 3d``, ``in 2w``,
-    and explicit ``YYYY-MM-DD`` dates. Remaining words form the title.
+    ``!low``, ``@Category``, ``today``, ``tomorrow``, weekday names
+    (``friday``), ``in 3d``/``in 3 days``/``in 2w``/``in 2 weeks``, and
+    explicit ``YYYY-MM-DD`` dates. Remaining words form the title.
     """
     if not isinstance(text, str):
         raise ValueError("Quick-add text must be a string.")
@@ -349,6 +378,19 @@ def _parse_quick_add(text, today=None):
         if lowered == "tomorrow":
             due_date = today + timedelta(days=1)
             continue
+        if lowered in WEEKDAY_TOKENS:
+            due_date = today + timedelta(
+                days=(WEEKDAY_TOKENS[lowered] - today.weekday()) % 7
+            )
+            continue
+        if lowered == "on" and index < len(tokens):
+            following = tokens[index].lower()
+            if (
+                following in WEEKDAY_TOKENS
+                or following in {"today", "tomorrow"}
+                or re.fullmatch(r"\d{4}-\d{2}-\d{2}", following)
+            ):
+                continue
         relative_days = None
         compact = re.fullmatch(r"in(\d+)([dw])", lowered)
         if compact:
@@ -356,12 +398,23 @@ def _parse_quick_add(text, today=None):
                 7 if compact.group(2) == "w" else 1
             )
         elif lowered == "in" and index < len(tokens):
-            spaced = re.fullmatch(r"(\d+)([dw])", tokens[index].lower())
+            spaced = re.fullmatch(
+                r"(\d+)(d|w|day|days|week|weeks)", tokens[index].lower()
+            )
             if spaced:
                 relative_days = int(spaced.group(1)) * (
-                    7 if spaced.group(2) == "w" else 1
+                    7 if spaced.group(2).startswith("w") else 1
                 )
                 index += 1
+            else:
+                amount = re.fullmatch(r"\d+", tokens[index].lower())
+                if amount and index + 1 < len(tokens):
+                    unit = tokens[index + 1].lower()
+                    if unit in {"d", "day", "days", "w", "week", "weeks"}:
+                        relative_days = int(amount.group(0)) * (
+                            7 if unit.startswith("w") else 1
+                        )
+                        index += 2
         if relative_days is not None:
             if relative_days > 3650:
                 raise ValueError(
@@ -429,6 +482,8 @@ def _task_load_options():
         selectinload(Task.attachments).selectinload(Attachment.uploaded_by),
         selectinload(Task.tags),
         selectinload(Task.subtasks),
+        selectinload(Task.dependencies).selectinload(TaskDependency.depends_on),
+        selectinload(Task.dependents),
     )
 
 
@@ -446,6 +501,42 @@ def _get_accessible_task(task_id):
 
 def _apply_task_tags(task, names):
     task.tags = [TaskTag(name=name) for name in names]
+
+
+def _is_blocked(task):
+    return any(
+        dep.depends_on is not None and not dep.depends_on.completed
+        for dep in task.dependencies
+    )
+
+
+def _would_create_cycle(task_id, depends_on_id):
+    """True if making task depend on depends_on would create a cycle."""
+    seen = set()
+    stack = [depends_on_id]
+    while stack:
+        current = stack.pop()
+        if current == task_id:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        stack.extend(
+            db.session.scalars(
+                select(TaskDependency.depends_on_id).where(
+                    TaskDependency.task_id == current
+                )
+            ).all()
+        )
+    return False
+
+
+def _template_tag_list(template):
+    try:
+        parsed = json.loads(template.tags or "[]")
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
 
 
 def _record_activity(task, action, details=""):
@@ -928,8 +1019,10 @@ def create_app(test_config=None):
             return _error("Category must be 80 characters or fewer.")
         if len(tag) > 40:
             return _error("Tag must be 40 characters or fewer.")
-        if status not in {"all", "active", "completed"}:
-            return _error("Status must be all, active, or completed.")
+        if status not in {"all", "active", "completed", "overdue", "today", "upcoming"}:
+            return _error(
+                "Status must be all, active, completed, overdue, today, or upcoming."
+            )
         if priority and priority not in VALID_PRIORITIES:
             return _error("Priority must be low, medium, or high.")
         try:
@@ -963,6 +1056,20 @@ def create_app(test_config=None):
             query = query.where(Task.completed.is_(False))
         elif status == "completed":
             query = query.where(Task.completed.is_(True))
+        elif status == "overdue":
+            query = query.where(
+                Task.completed.is_(False), Task.due_date < date.today()
+            )
+        elif status == "today":
+            query = query.where(
+                Task.completed.is_(False), Task.due_date == date.today()
+            )
+        elif status == "upcoming":
+            query = query.where(
+                Task.completed.is_(False),
+                Task.due_date >= date.today(),
+                Task.due_date <= date.today() + timedelta(days=6),
+            )
         if due_from:
             query = query.where(Task.due_date >= due_from)
         if due_to:
@@ -1112,7 +1219,11 @@ def create_app(test_config=None):
                 skipped.append(task_id)
                 continue
             changed = False
-            if action == "complete" and not task.completed:
+            if (
+                action == "complete"
+                and not task.completed
+                and not _is_blocked(task)
+            ):
                 task.completed = True
                 task.completed_at = utcnow()
                 changed = True
@@ -1217,6 +1328,8 @@ def create_app(test_config=None):
             return _error(str(error))
 
         was_completed = task.completed
+        if values["completed"] and not was_completed and _is_blocked(task):
+            return _error("Task is blocked by incomplete tasks.", 409)
         tags = values.pop("tags")
         changed_fields = sorted(
             name for name, value in values.items() if getattr(task, name) != value
@@ -1330,6 +1443,75 @@ def create_app(test_config=None):
             return jsonify(message="Subtask deleted.")
         return jsonify(subtask=_subtask_json(subtask))
 
+    @app.post("/api/tasks/<int:task_id>/dependencies")
+    @login_required
+    def create_task_dependency(task_id):
+        task, permission, error = _get_accessible_task(task_id)
+        if error:
+            return error
+        if permission == "viewer":
+            return _error("Editor permission is required.", 403)
+        try:
+            payload = _read_json()
+        except ValueError as error:
+            return _error(str(error))
+        unknown = set(payload) - {"depends_on_id"}
+        if unknown:
+            return _error(f"Unsupported field: {sorted(unknown)[0]}.")
+        depends_on_id = payload.get("depends_on_id")
+        if not isinstance(depends_on_id, int) or isinstance(depends_on_id, bool):
+            return _error("depends_on_id must be an integer.")
+        if depends_on_id == task.id:
+            return _error("A task cannot depend on itself.")
+        blocker = db.session.scalar(
+            select(Task)
+            .options(*_task_load_options())
+            .where(Task.id == depends_on_id)
+        )
+        if blocker is None or _task_permission(blocker) is None:
+            return _error("Dependency task not found.", 404)
+        existing = db.session.scalar(
+            select(TaskDependency).where(
+                TaskDependency.task_id == task.id,
+                TaskDependency.depends_on_id == depends_on_id,
+            )
+        )
+        if existing is not None:
+            return _error("Task already depends on this task.")
+        if _would_create_cycle(task.id, depends_on_id):
+            return _error("Dependency would create a cycle.", 409)
+        db.session.add(
+            TaskDependency(task_id=task.id, depends_on_id=depends_on_id)
+        )
+        _record_activity(task, "dependency_added", f"Blocked by: {blocker.title}")
+        _invalidate_read_caches()
+        db.session.commit()
+        return jsonify(task=_task_json(task)), 201
+
+    @app.delete("/api/tasks/<int:task_id>/dependencies/<int:depends_on_id>")
+    @login_required
+    def delete_task_dependency(task_id, depends_on_id):
+        task, permission, error = _get_accessible_task(task_id)
+        if error:
+            return error
+        if permission == "viewer":
+            return _error("Editor permission is required.", 403)
+        dependency = db.session.scalar(
+            select(TaskDependency).where(
+                TaskDependency.task_id == task.id,
+                TaskDependency.depends_on_id == depends_on_id,
+            )
+        )
+        if dependency is None:
+            return _error("Dependency not found.", 404)
+        _record_activity(
+            task, "dependency_removed", f"No longer blocked by task {depends_on_id}."
+        )
+        db.session.delete(dependency)
+        _invalidate_read_caches()
+        db.session.commit()
+        return jsonify(task=_task_json(task))
+
     @app.get("/api/tasks/<int:task_id>/activity")
     @login_required
     def task_activity(task_id):
@@ -1375,6 +1557,7 @@ def create_app(test_config=None):
                         "priority": item.priority,
                         "category": item.category,
                         "recurrence": item.recurrence,
+                        "tags": _template_tag_list(item),
                     }
                     for item in templates
                 ]
@@ -1383,7 +1566,7 @@ def create_app(test_config=None):
             payload = _read_json()
         except ValueError as error:
             return _error(str(error))
-        if set(payload) - {"name", "title", "description", "priority", "category", "recurrence"}:
+        if set(payload) - {"name", "title", "description", "priority", "category", "recurrence", "tags"}:
             return _error("Template contains an unsupported field.")
         name = payload.get("name")
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
@@ -1401,6 +1584,7 @@ def create_app(test_config=None):
             priority=values["priority"],
             category=values["category"],
             recurrence=values["recurrence"],
+            tags=json.dumps(values["tags"]),
         )
         db.session.add(template)
         db.session.commit()
@@ -1426,6 +1610,7 @@ def create_app(test_config=None):
                 "priority": template.priority,
                 "category": template.category,
                 "recurrence": template.recurrence,
+                "tags": _template_tag_list(template),
             }
         )
 
@@ -1448,6 +1633,7 @@ def create_app(test_config=None):
             category=template.category,
             recurrence=template.recurrence,
         )
+        _apply_task_tags(task, _template_tag_list(template))
         db.session.add(task)
         db.session.flush()
         _record_activity(task, "created", f"Created from template: {template.name}")
@@ -1563,6 +1749,10 @@ def create_app(test_config=None):
             lines.append(f"DTSTAMP:{stamp}")
             lines.append(
                 f"DTSTART;VALUE=DATE:{task.due_date.strftime('%Y%m%d')}"
+            )
+            lines.append(
+                "DTEND;VALUE=DATE:"
+                + (task.due_date + timedelta(days=1)).strftime("%Y%m%d")
             )
             lines.append(f"SUMMARY:{_ics_escape(task.title)}")
             lines.append(f"DESCRIPTION:{_ics_escape(description)}")
@@ -2016,6 +2206,29 @@ def create_app(test_config=None):
         while streak_cursor in completed_dates:
             completion_streak_days += 1
             streak_cursor -= timedelta(days=1)
+        focus_tasks = db.session.scalars(
+            _visible_tasks_query()
+            .where(Task.completed.is_(False), Task.due_date.is_not(None))
+            .order_by(
+                Task.due_date.asc(),
+                case(
+                    (Task.priority == "high", 0),
+                    (Task.priority == "medium", 1),
+                    else_=2,
+                ),
+                Task.id.asc(),
+            )
+            .limit(5)
+        ).all()
+        focus = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "priority": item.priority,
+                "due_date": item.due_date.isoformat() if item.due_date else None,
+            }
+            for item in focus_tasks
+        ]
         payload = {
             "total": total,
             "completed": completed,
@@ -2029,6 +2242,7 @@ def create_app(test_config=None):
             "workload_next_7_days": workload_next_7_days,
             "completed_last_7_days": completed_last_7_days,
             "completion_streak_days": completion_streak_days,
+            "focus": focus,
         }
         cached = db.session.get(StatsCache, current_user.id)
         if cached is None:

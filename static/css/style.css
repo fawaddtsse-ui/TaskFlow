@@ -1331,3 +1331,9 @@ h2 {
   margin: 8px 0 0;
   font-size: 13px;
 }
+
+/* Karken 1.4: blocked badge */
+.blocked-badge {
+  color: #b91c1c;
+  border-color: #b91c1c;
+}

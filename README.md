@@ -2,13 +2,44 @@
   <img src="static/img/karken-icon.svg" width="112" height="112" alt="Karken logo">
 </p>
 
-# Karken 1.3
+# Karken 1.4
 
-Karken 1.3 is a Flask task manager with private accounts, SQLite or PostgreSQL
+Karken 1.4 is a Flask task manager with private accounts, SQLite or PostgreSQL
 storage, task sharing, due-date reminders, recurring tasks, protected file
 attachments, checklists, tags, reusable task templates, import/export, activity
 history, advanced search, bulk operations, quick-add capture, productivity
-insights, iCalendar export, and a responsive dashboard.
+insights, iCalendar export, task dependencies, smart filters, and a
+responsive dashboard.
+
+## What's new in 1.4
+
+- **Task dependencies ("blocked by")** — mark a task as blocked by another
+  task with `POST /api/tasks/<id>/dependencies`. Blocked tasks cannot be
+  completed (single update returns `409`; bulk completion skips them) until
+  every blocker is done. Cycles are rejected, duplicates are prevented, and
+  deleting a blocker automatically unblocks its dependents. Task responses
+  include `blocked_by`, `blocking`, and `is_blocked`; the dashboard shows a
+  Blocked badge.
+- **Smart status filters** — `GET /api/tasks?status=` now also accepts
+  `overdue`, `today`, and `upcoming` (active tasks due within the next
+  7 days), alongside `all`, `active`, and `completed`. All three are
+  available in the dashboard status dropdown.
+- **Smarter quick-add** — relative dates accept `in 3 days` / `in 2 weeks`
+  as well as `in 3d` / `in 2w`; bare weekday names (`friday`) resolve to the
+  next occurrence; a dangling `on` before a date or weekday
+  (`Submit on 2027-01-15`) no longer leaks into the title.
+- **Template tags fixed** — templates now store and apply tags. Creating a
+  template with `tags` and applying it produces a task with those tags,
+  instead of silently dropping them.
+- **Focus list** — `/api/stats` adds `focus`: up to five active dated tasks
+  ordered by due date (then priority), for "what now?" widgets.
+- **iCalendar correctness** — all-day events now include an exclusive
+  `DTEND` (the following day), as RFC 5545 recommends.
+- **Efficiency** — dependency lookups are eager-loaded in task responses
+  (no per-task queries) and indexed in the database.
+
+Run `flask --app app db upgrade` before deploying 1.4 (the Docker
+entrypoint does this automatically).
 
 ## What's new in 1.3
 
@@ -242,8 +273,10 @@ endpoints and `/api/auth/me`. Mutating requests require CSRF protection.
 | `DELETE` | `/api/attachments/<id>` | Delete an attachment (owner/editor) |
 | `GET` | `/api/notifications` | List the signed-in user's notifications |
 | `PATCH` | `/api/notifications/<id>` | Mark a notification read/unread |
-| `GET` | `/api/stats` | Accessible-task completion, overdue, and priority totals, plus 1.3 insights (due today/next 7 days, workload, completion streak) |
-| `POST` | `/api/tasks/bulk` | Bulk complete/reopen/delete/set_priority for up to 100 task IDs (per-task permissions apply) |
+| `GET` | `/api/stats` | Accessible-task completion, overdue, and priority totals, plus insights (due today/next 7 days, workload, completion streak, focus list) |
+| `POST` | `/api/tasks/bulk` | Bulk complete/reopen/delete/set_priority for up to 100 task IDs (per-task permissions apply; blocked tasks are skipped on complete) |
+| `POST` | `/api/tasks/<id>/dependencies` | Mark a task as blocked by another task (`{"depends_on_id": ...}`; cycles rejected) |
+| `DELETE` | `/api/tasks/<id>/dependencies/<depends_on_id>` | Remove a "blocked by" dependency |
 | `POST` | `/api/tasks/quick` | Create a task from shorthand text with `#tag`, `!priority`, `@Category`, and due-date tokens |
 | `GET` | `/api/calendar.ics` | Download owned dated tasks as an iCalendar feed |
 | `POST` | `/api/seed` | Add sample tasks to the signed-in user's empty task list |
@@ -258,7 +291,7 @@ endpoints and `/api/auth/me`. Mutating requests require CSRF protection.
 | `POST` | `/api/import` | Import owned tasks from JSON or CSV |
 
 `GET /api/tasks` accepts `search`, `title`, `description`, `category`,
-`tag`, `priority`, `status` (`all`, `active`, `completed`), `due_from`,
+`tag`, `priority`, `status` (`all`, `active`, `completed`, `overdue`, `today`, `upcoming`), `due_from`,
 `due_to`, `shared_user`, `page`, and `per_page` query parameters. Pagination
 defaults to page 1 with 50 results and permits at most 100. Task creation and
 update use JSON. Attachment uploads use `multipart/form-data` with a `file`
@@ -282,10 +315,10 @@ and Docker build/smoke checks on pushes and pull requests to `main`.
 Build and run with persistent SQLite data and attachments:
 
 ```bash
-docker build -t karken:1.3 .
+docker build -t karken:1.4 .
 docker run --rm -p 5000:5000 \
   -e SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
-  -v karken-data:/app/instance karken:1.3
+  -v karken-data:/app/instance karken:1.4
 ```
 
 Production containers require `SECRET_KEY`; pass production secrets through

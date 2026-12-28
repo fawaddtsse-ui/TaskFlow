@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f6fa">
-    <meta name="application-name" content="Karken 1.3">
-    <meta name="description" content="Karken 1.3 task manager">
+    <meta name="application-name" content="Karken 1.4">
+    <meta name="description" content="Karken 1.4 task manager">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Karken 1.3 — make room for what matters</title>
+    <title>Karken 1.4 — make room for what matters</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/karken-icon.svg') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/apple-touch-icon.png') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -16,7 +16,7 @@
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <a class="brand" href="/" aria-label="Karken 1.3 home">
+        <a class="brand" href="/" aria-label="Karken 1.4 home">
           <img class="brand-mark" src="{{ url_for('static', filename='img/karken-icon.svg') }}" alt="" width="34" height="34">
           <span>Karken</span>
         </a>
@@ -136,7 +136,7 @@
                 <input id="quick-add-input" type="text" maxlength="300" placeholder="Quick add: Call Ana tomorrow !high #phone @Family" autocomplete="off">
                 <button class="text-button" type="submit">Quick add</button>
               </form>
-              <p class="quick-add-hint">Try <code>today</code>, <code>tomorrow</code>, <code>in 3d</code>, <code>in 2w</code>, <code>!high</code>, <code>#tag</code>, <code>@Category</code>, or a <code>YYYY-MM-DD</code> date.</p>
+              <p class="quick-add-hint">Try <code>today</code>, <code>tomorrow</code>, <code>friday</code>, <code>in 3 days</code>, <code>in 2w</code>, <code>!high</code>, <code>#tag</code>, <code>@Category</code>, or a <code>YYYY-MM-DD</code> date.</p>
 
               <div class="filters" aria-label="Filter tasks">
                 <label class="search-box">
@@ -152,6 +152,9 @@
                     <option value="all">All statuses</option>
                     <option value="active">In progress</option>
                     <option value="completed">Completed</option>
+                    <option value="overdue">Overdue</option>
+                    <option value="today">Due today</option>
+                    <option value="upcoming">Next 7 days</option>
                   </select>
                 </label>
                 <label><span class="visually-hidden">Filter by category</span>
@@ -283,7 +286,7 @@
       </section>
       <footer class="footer">
         <span>One thing at a time.</span>
-        <span>Karken 1.3</span>
+        <span>Karken 1.4</span>
       </footer>
     </div>
   </body>

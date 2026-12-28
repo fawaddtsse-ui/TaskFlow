@@ -235,6 +235,9 @@ function renderTask(task) {
   if (task.recurrence) {
     appendText(metadata, "span", "badge recurrence-badge", `Repeats ${task.recurrence}`);
   }
+  if (task.is_blocked) {
+    appendText(metadata, "span", "badge blocked-badge", "Blocked");
+  }
   task.tags.forEach((tag) => appendText(metadata, "span", "badge tag-badge", `#${tag}`));
   if (task.subtask_count) {
     appendText(
@@ -678,6 +681,10 @@ document.querySelector("#save-template").addEventListener("click", async () => {
       priority: String(data.get("priority")),
       category: String(data.get("category") || "").trim(),
       recurrence: String(data.get("recurrence") || "") || null,
+      tags: String(data.get("tags") || "")
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter(Boolean),
     });
     await loadTemplates();
   } catch (error) {
